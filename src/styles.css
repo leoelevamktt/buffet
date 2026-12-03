@@ -272,6 +272,7 @@ td strong{font-size:11px}
 .toast{position:fixed;right:26px;bottom:26px;background:var(--ink);color:#fff;padding:13px 16px;z-index:200;display:flex;gap:9px;align-items:center;font-size:11px;box-shadow:var(--shadow)}
 .share-banner{width:min(850px,calc(100% - 36px));margin:18px auto -12px;background:#eef3ed;border:1px solid #cfdacf;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:14px}
 .share-banner>div{display:flex;align-items:center;gap:10px}.share-banner span{display:flex;flex-direction:column}.share-banner strong{font-size:10px}.share-banner small{font-size:8px;color:#6f7c72;margin-top:3px}.share-banner button{border:0;background:transparent;font-size:9px;font-weight:800;text-decoration:underline}
+.share-banner a{font-size:10px;font-weight:700;margin-top:5px;color:inherit;text-decoration:underline}
 .audit-evidence{margin:6px 0 28px;padding:12px 14px;border:1px solid #d7ddd7;background:#f7f9f6}.audit-evidence>div{display:flex;align-items:center;gap:7px}.audit-evidence strong{font-size:9px;text-transform:uppercase;letter-spacing:.06em}.audit-evidence p{font-size:8px;color:#697169;margin:7px 0 5px}.audit-evidence span{font:7px ui-monospace,SFMono-Regular,Consolas,monospace;color:#7d847d;word-break:break-all}
 .signature-error{background:#f7eaea;border:1px solid #e4c4c4;color:#8d4040;font-size:9px;padding:9px 10px;margin:-4px 0 12px}
 .public-contract-page{min-height:100vh;background:#e9e7e1;padding-bottom:88px}
