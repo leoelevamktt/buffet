@@ -1,23 +1,19 @@
-import { get, head, put, del } from '@vercel/blob'
+import { put, del } from '@vercel/blob'
 import { randomInt, createHmac } from 'node:crypto'
-import { isCode, isEmail, normalizeEmail } from './_audit.js'
+import { isCode, isEmail, normalizeEmail, canonicalHash, signedDocumentPayload } from './_audit.js'
+import { sendEmail } from './_login-email.js'
+import { readRecord, codeHash, signingEmailConfigured } from './_signing.js'
 
 const pathFor = (token) => 'sign-otp/' + token + '.json'
 const contractPath = (token) => 'contracts/' + token + '.json'
 const addendumPath = (token) => 'addenda/' + token + '.json'
-const tooMany = (record) => record && record.totalSent >= 5
-async function read(path) {
-  const result = await get(path, { access: 'private', useCache: false })
-  if (!result || result.statusCode !== 200) return null
-  return JSON.parse(await new Response(result.stream).text())
-}
-const codeHash = (token, email, code) => createHmac('sha256', process.env.SIGNATURE_AUDIT_SECRET)
-  .update('otp-v1:' + token + ':' + email + ':' + code).digest('hex')
+const tooMany = (record) => record && record.totalSent >= 5 && Date.now() - Date.parse(record.windowStartedAt || record.sentAt) < 15 * 60_000
+const read = async path => (await readRecord(path))?.value || null
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, max-age=0')
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' })
-  if (!process.env.RESEND_API_KEY || !process.env.SIGNING_FROM_EMAIL || !process.env.SIGNATURE_AUDIT_SECRET)
+  if (!signingEmailConfigured())
     return res.status(503).json({ error: 'Verificação por e-mail ainda não configurada pelo buffet.' })
   const token = String(req.body?.token || '')
   if (!isCode(token)) return res.status(400).json({ error: 'Link inválido.' })
@@ -30,36 +26,32 @@ export default async function handler(req, res) {
       ? (contract.document?.event?.clientEmail || contract.event?.clientEmail)
       : addendum?.document?.client?.email)
     if (!isEmail(email)) return res.status(400).json({ error: 'E-mail do destinatário ausente ou inválido.' })
-    const previous = await read(pathFor(token))
+    const previousRecord = await readRecord(pathFor(token))
+    const previous = previousRecord?.value
     const now = Date.now()
-    if (tooMany(previous)) return res.status(429).json({ error: 'Limite de envio atingido. Contate o buffet.' })
+    if (tooMany(previous)) return res.status(429).json({ error: 'Limite de envio atingido. Aguarde 15 minutos para tentar novamente.' })
     if (previous && now - new Date(previous.sentAt).getTime() < 60_000)
       return res.status(429).json({ error: 'Aguarde um minuto para solicitar outro código.' })
+    const recentWindow = previous && now - Date.parse(previous.windowStartedAt || previous.sentAt) < 15 * 60_000
     const code = String(randomInt(100000, 1000000))
     const challenge = {
       tokenHash: createHmac('sha256', process.env.SIGNATURE_AUDIT_SECRET).update(token).digest('hex'),
-      email, digest: codeHash(token, email, code), sentAt: new Date().toISOString(),
+      email, documentHash: record.documentHash || canonicalHash(record.document || signedDocumentPayload(record)),
+      digest: codeHash(token, email, code), sentAt: new Date().toISOString(),
       expiresAt: new Date(now + 10 * 60_000).toISOString(),
-      failedAttempts: 0, totalSent: (previous?.totalSent || 0) + 1
+      failedAttempts: 0, totalSent: (recentWindow ? previous.totalSent : 0) + 1,
+      windowStartedAt: recentWindow ? (previous.windowStartedAt || previous.sentAt) : new Date(now).toISOString()
     }
-    const existing = previous ? await head(pathFor(token)) : null
     const stored = await put(pathFor(token), JSON.stringify(challenge), {
-      access: 'private', addRandomSuffix: false, allowOverwrite: Boolean(existing),
-      contentType: 'application/json', ...(existing ? { ifMatch: existing.etag } : {})
+      access: 'private', addRandomSuffix: false, allowOverwrite: Boolean(previousRecord),
+      contentType: 'application/json', ...(previousRecord ? { ifMatch: previousRecord.etag } : {})
     })
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST', headers: {
-        Authorization: 'Bearer ' + process.env.RESEND_API_KEY,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ from: process.env.SIGNING_FROM_EMAIL, to: [email],
-        subject: 'Código de confirmação da assinatura — Buffet Akela',
-        text: 'Seu código de confirmação é ' + code + '. Válido por 10 minutos. Não compartilhe o código com terceiros.'
-      })
-    })
-    if (!response.ok) {
+    try {
+      await sendEmail(email, 'Código de confirmação da assinatura — Buffet Akela',
+        'Seu código de confirmação é ' + code + '. Válido por 10 minutos. Não compartilhe o código com terceiros.')
+    } catch (error) {
       await del(pathFor(token), { ifMatch: stored.etag }).catch(() => {})
-      throw new Error('Falha no envio do e-mail de confirmação.')
+      throw error
     }
     return res.status(200).json({ sent: true, destinationMasked: email.replace(/(^.{2}).+(@.*$)/, '$1***$2'), expiresMinutes: 10 })
   } catch (error) {

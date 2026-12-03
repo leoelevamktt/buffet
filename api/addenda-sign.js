@@ -1,42 +1,13 @@
-import { get, head, put } from '@vercel/blob'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { put } from '@vercel/blob'
+import { randomBytes } from 'node:crypto'
 import {
   sha256, canonicalHash, auditSeal, isCode, isEmail, normalizeEmail, getTrustedIp, browserInfo,
   EVIDENCE_VERSION, TERMS_VERSION, VERIFICATION_POLICY
 } from './_audit.js'
-import { codeHash } from './otp.js'
+import { readRecord, emailEvidence, saveSignedEvidence } from './_signing.js'
 
 const addendumPath = (token) => 'addenda/' + token + '.json'
-const otpPath = (token) => 'sign-otp/' + token + '.json'
-const read = async (path) => {
-  const result = await get(path, { access: 'private', useCache: false })
-  if (!result || result.statusCode !== 200) return null
-  return JSON.parse(await new Response(result.stream).text())
-}
 const respondError = (res, status, error) => res.status(status).json({ error })
-
-async function emailEvidence(req, token, email, enabled) {
-  if (!enabled) return { verified: false, method: 'declarado-na-assinatura', verifiedAt: null }
-  const otp = String(req.body?.emailCode || '').trim()
-  const challenge = await read(otpPath(token))
-  if (!challenge) return { error: 'Solicite o código de confirmação enviado por e-mail.' }
-  if (challenge.failedAttempts >= 5) return { error: 'Limite de tentativas atingido. Solicite um novo link.' }
-  if (Date.now() > new Date(challenge.expiresAt).getTime()) return { error: 'Código expirado. Solicite outro código.' }
-  const actual = codeHash(token, email, otp)
-  const expected = challenge.digest
-  const equal = /^[a-f0-9]{64}$/.test(expected) &&
-    timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))
-  if (email !== challenge.email || !equal) {
-    const metadata = await head(otpPath(token))
-    await put(otpPath(token), JSON.stringify({ ...challenge, failedAttempts: challenge.failedAttempts + 1 }), {
-      access: 'private', addRandomSuffix: false, allowOverwrite: true,
-      ifMatch: metadata.etag, contentType: 'application/json'
-    })
-    return { error: 'Código incorreto ou e-mail divergente.' }
-  }
-  return { verified: true, method: 'codigo-de-uso-unico-por-email', verifiedAt: new Date().toISOString() }
-}
-
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, max-age=0')
   if (req.method !== 'POST') {
@@ -62,11 +33,19 @@ export default async function handler(req, res) {
         imageBytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
       return respondError(res, 400, 'Envie uma assinatura PNG válida.')
 
-    const addendum = await read(addendumPath(token))
+    const stored = await readRecord(addendumPath(token))
+    const addendum = stored?.value
     if (!addendum) return respondError(res, 404, 'Adendo não encontrado ou link inválido.')
-    if (addendum.status !== 'pending' || addendum.signature)
-      return respondError(res, 409, 'Este adendo já foi assinado.')
-
+    if (addendum.status !== 'pending' || addendum.signature) {
+      const previous = addendum.signature
+      if (addendum.status === 'signed' && previous?.receipt && previous.signerName === signerName &&
+          previous.signerDocument === signerDocument && previous.signerEmail === signerEmail &&
+          previous.signatureImageHash === sha256(imageBytes)) {
+        await saveSignedEvidence(addendum)
+        return res.status(200).json({addendum})
+      }
+      return respondError(res, 409, 'Este documento já foi assinado. Recarregue a página para consultar o registro.')
+    }
     const invitedEmail = normalizeEmail(addendum.document?.client?.email)
     if (!isEmail(invitedEmail) || signerEmail !== invitedEmail)
       return respondError(res, 400, 'O e-mail deve ser o mesmo informado no adendo.')
@@ -79,8 +58,7 @@ export default async function handler(req, res) {
     if (addendum.documentHash && addendum.documentHash !== documentHash)
       return respondError(res, 409, 'A versão original do adendo sofreu alterações e não pode ser assinada.')
 
-    const needsEmailCode = Boolean(process.env.RESEND_API_KEY && process.env.SIGNING_FROM_EMAIL)
-    const emailVerification = await emailEvidence(req, token, signerEmail, needsEmailCode)
+    const emailVerification = await emailEvidence(req, token, signerEmail, documentHash)
     if (emailVerification.error) return respondError(res, 400, emailVerification.error)
 
     const observed = getTrustedIp(req)
@@ -130,23 +108,10 @@ export default async function handler(req, res) {
       signedAt,
       signature
     }
-    const archivePath = 'signed-addendum-archives/' + sha256(token) + '/' + receiptHash + '.json'
-    const receiptPath = 'verification/' + verificationCode + '.json'
-    const metadata = await head(addendumPath(token))
-    await put(archivePath, JSON.stringify(updated), {
-      access: 'private', addRandomSuffix: false, contentType: 'application/json'
-    })
+    await saveSignedEvidence(updated)
     await put(addendumPath(token), JSON.stringify(updated), {
       access: 'private', addRandomSuffix: false, allowOverwrite: true,
-      ifMatch: metadata.etag, contentType: 'application/json'
-    })
-    await put(receiptPath, JSON.stringify({
-      version: EVIDENCE_VERSION,
-      documentType: 'contract-addendum',
-      archivePath,
-      receiptHash
-    }), {
-      access: 'private', addRandomSuffix: false, contentType: 'application/json'
+      ifMatch: stored.etag, contentType: 'application/json'
     })
     return res.status(200).json({ addendum: updated })
   } catch (error) {

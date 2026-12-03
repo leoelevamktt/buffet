@@ -15,7 +15,7 @@ export function verifyEmailCode(challenge, email, code) {
   return timingSafeEqual(Buffer.from(challenge.email_code_hash, 'hex'), Buffer.from(emailCodeHash(challenge.token_hash, email, code), 'hex'))
 }
 
-export async function sendLoginCode(email, code) {
+export async function sendEmail(email, subject, text) {
   const transport = nodemailer.createTransport({
     host: 'smtp-relay.brevo.com',
     port: 465,
@@ -28,11 +28,13 @@ export async function sendLoginCode(email, code) {
   const delivery = await transport.sendMail({
     from: { name: 'Buffet Akela', address: process.env.ADMIN_EMAIL_FROM.trim() },
     to: [{ address: email }],
-    subject: 'Código de acesso ao Buffet Akela',
-    text: 'Seu código de acesso é ' + code + '. Ele vale por 5 minutos e só pode ser usado uma vez. Se você não solicitou o acesso, ignore este e-mail.'
+    subject, text
   }).catch(error => {
     const status = Number.isInteger(error.responseCode) ? ' (' + error.responseCode + ')' : ''
     throw new Error('Brevo SMTP recusou a entrega' + status + '.')
   })
   if (!delivery.accepted.length) throw new Error('Brevo SMTP recusou o destinatário.')
 }
+
+export const sendLoginCode = (email, code) => sendEmail(email, 'Código de acesso ao Buffet Akela',
+  'Seu código de acesso é ' + code + '. Ele vale por 5 minutos e só pode ser usado uma vez. Se você não solicitou o acesso, ignore este e-mail.')

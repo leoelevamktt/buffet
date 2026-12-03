@@ -1,16 +1,12 @@
-import { del, get, put, head } from '@vercel/blob'
+import { readRecord, signingEmailConfigured } from './_signing.js'
+import { del, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import { requireAdmin } from './_session.js'
 import { canonicalHash, signedDocumentPayload, getTrustedIp, browserInfo, isEmail, isCode, EVIDENCE_VERSION } from './_audit.js'
 
 const pathnameFor = (token) => 'contracts/' + token + '.json'
 
-async function readContract(token) {
-  const result = await get(pathnameFor(token), { access: 'private', useCache: false })
-  if (!result || result.statusCode !== 200) return null
-  const text = await new Response(result.stream).text()
-  return JSON.parse(text)
-}
+const readContract = async token => (await readRecord(pathnameFor(token)))?.value || null
 
 function publicUrl(req, token) {
   const proto = req.headers['x-forwarded-proto'] || 'https'
@@ -29,18 +25,18 @@ export default async function handler(req, res) {
       const contract = await readContract(token)
       if (!contract) return res.status(404).json({ error: 'Contrato não encontrado ou link inválido.' })
 
-      return res.status(200).json({ contract, emailVerificationRequired: Boolean(process.env.RESEND_API_KEY && process.env.SIGNING_FROM_EMAIL) })
+      return res.status(200).json({ contract, emailVerificationRequired: signingEmailConfigured() })
     }
 
     if (req.method === 'DELETE') {
       if (!(await requireAdmin(req, res))) return
       const token = String(req.query.token || '')
       if (!isCode(token)) return res.status(400).json({ error: 'Token inválido.' })
-      const contract = await readContract(token)
+      const stored = await readRecord(pathnameFor(token))
+      const contract = stored?.value
       if (!contract) return res.status(204).end()
       if (contract.status === 'signed') return res.status(409).json({ error: 'Contrato assinado não pode ser revogado.' })
-      const metadata = await head(pathnameFor(token))
-      await del(pathnameFor(token), { ifMatch: metadata.etag })
+      await del(pathnameFor(token), { ifMatch: stored.etag })
       return res.status(204).end()
     }
 
@@ -94,7 +90,8 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'GET, POST, DELETE')
     return res.status(405).json({ error: 'Método não permitido.' })
   } catch (error) {
-    console.error('contracts_api_error', error)
+    if (error?.name === 'BlobPreconditionFailedError') return res.status(409).json({error:'O contrato foi alterado. Atualize a página.'})
+    console.error('contracts_api_error', error?.message)
     return res.status(500).json({ error: 'Não foi possível processar o contrato agora.' })
   }
 }
