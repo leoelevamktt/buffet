@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardSignature, FileSignature,
@@ -221,17 +221,17 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
           const response = await fetch('/api/contracts?token=' + encodeURIComponent(item.shareToken!), { cache: 'no-store' })
           if (!response.ok) return null
           const data = await response.json()
-          return data.contract?.status === 'signed' ? { id: item.id, signature: data.contract.signature, signedEventSnapshot: data.contract.event, signedTotal: data.contract.total, signedServices: data.contract.services, signedMenu: data.contract.menu, signedSettings: data.contract.settings, signedContractTemplate: data.contract.contractTemplate } : null
+          return data.contract?.status === 'signed' ? { id: item.id, shareToken: item.shareToken, signature: data.contract.signature, signedEventSnapshot: data.contract.event, signedTotal: data.contract.total, signedServices: data.contract.services, signedMenu: data.contract.menu, signedSettings: data.contract.settings, signedContractTemplate: data.contract.contractTemplate } : null
         } catch {
           return null
         }
       }))
 
-      const signed = results.filter(Boolean) as { id: string; signature: NonNullable<BuffetEvent['signature']>; signedEventSnapshot: BuffetEvent; signedTotal: number; signedServices: ServiceItem[]; signedMenu: MenuItem | null; signedSettings: BusinessSettings; signedContractTemplate: ContractTemplate }[]
+      const signed = results.filter(Boolean) as { id: string; shareToken: string; signature: NonNullable<BuffetEvent['signature']>; signedEventSnapshot: BuffetEvent; signedTotal: number; signedServices: ServiceItem[]; signedMenu: MenuItem | null; signedSettings: BusinessSettings; signedContractTemplate: ContractTemplate }[]
       if (!signed.length) return
 
       setEvents((current) => current.map((item) => {
-        const remote = signed.find((result) => result.id === item.id)
+        const remote = signed.find((result) => result.id === item.id && result.shareToken === item.shareToken)
         return remote ? { ...item, signature: remote.signature, signedEventSnapshot: remote.signedEventSnapshot, signedTotal: remote.signedTotal, signedServices: remote.signedServices, signedMenu: remote.signedMenu, signedSettings: remote.signedSettings, signedContractTemplate: remote.signedContractTemplate, contractStatus: 'Assinado' as const, status: 'Confirmado' as const } : item
       }))
     }
@@ -2374,13 +2374,15 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
     if (!silent) setSyncing(true)
     try {
       const response = await fetch('/api/contracts?token=' + encodeURIComponent(event.shareToken), { cache: 'no-store' })
-      if (!response.ok) return
       const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Não foi possível consultar a assinatura.')
       const remote = data.contract
       if (remote?.status === 'signed' && remote.signature) {
         onUpdate({ signature: remote.signature, signedEventSnapshot: remote.event, signedTotal: remote.total, signedServices: remote.services, signedMenu: remote.menu, signedSettings: remote.settings, signedContractTemplate: remote.contractTemplate, contractStatus: 'Assinado', status: 'Confirmado' })
         if (!silent) notify('Assinatura do cliente sincronizada.')
-      }
+      } else if (!silent) notify('O contrato continua aguardando a assinatura do cliente.')
+    } catch (error) {
+      if (!silent) notify(error instanceof Error ? error.message : 'Falha ao consultar a assinatura. Tente novamente.')
     } finally {
       if (!silent) setSyncing(false)
     }
@@ -2431,8 +2433,10 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
   const copySigningLink = async () => {
     const url = await createSigningLink()
     if (!url) return
-    await navigator.clipboard.writeText(url)
-    notify('Link de assinatura copiado.')
+    try {
+      await navigator.clipboard.writeText(url)
+      notify('Link de assinatura copiado.')
+    } catch { notify('Abra o link de assinatura exibido no contrato para copiá-lo.') }
   }
 
   const sendWhatsApp = async () => {
@@ -2510,7 +2514,7 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
         )}
         {event.shareUrl && event.contractStatus !== 'Assinado' && (
           <div className="share-banner no-print">
-            <div><CheckCircle2 size={17} /><span><strong>Contrato disponível para assinatura</strong><small>Envie o link ao cliente. O painel verifica automaticamente quando ele assinar.</small></span></div>
+            <div><CheckCircle2 size={17} /><span><strong>Contrato disponível para assinatura</strong><small>Envie o link ao cliente. O painel verifica automaticamente quando ele assinar.</small><a href={event.shareUrl} target="_blank" rel="noreferrer">Abrir link de assinatura</a></span></div>
             <button onClick={copySigningLink}>Copiar link</button>
           </div>
         )}
@@ -2722,12 +2726,18 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
   documentLabel?: 'contrato' | 'adendo'
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [name, setName] = useState(event.clientName)
-  const [document, setDocument] = useState(event.clientDocument)
+  const [name, setName] = useState(event.clientName || '')
+  const [document, setDocument] = useState(event.clientDocument || '')
   const [email, setEmail] = useState(event.clientEmail || '')
   const [emailCode, setEmailCode] = useState('')
   const [sendingCode, setSendingCode] = useState(false)
   const [codeSent, setCodeSent] = useState(false)
+  const [resendSeconds, setResendSeconds] = useState(0)
+  useEffect(() => {
+    if (resendSeconds <= 0) return
+    const timer = window.setTimeout(() => setResendSeconds(value => Math.max(0, value - 1)), 1000)
+    return () => window.clearTimeout(timer)
+  }, [resendSeconds])
   const [accepted, setAccepted] = useState(false)
   const [hasDrawn, setHasDrawn] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -2745,7 +2755,6 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
     const ctx = canvasRef.current?.getContext('2d')
     if (!p || !ctx) return
     drawing.current = true
-    setHasDrawn(true)
     ctx.beginPath()
     ctx.moveTo(p.x, p.y)
     e.currentTarget.setPointerCapture?.(e.pointerId)
@@ -2761,9 +2770,11 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
     ctx.strokeStyle = '#17211b'
     ctx.lineTo(p.x, p.y)
     ctx.stroke()
+    setHasDrawn(true)
   }
   const stop = () => { drawing.current = false }
   const requestEmailCode = async () => {
+    if (sendingCode || resendSeconds > 0) return
     setSendingCode(true)
     setError('')
     try {
@@ -2776,6 +2787,7 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Falha ao enviar o código.')
       setCodeSent(true)
+      setResendSeconds(60)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao enviar o código.')
     } finally { setSendingCode(false) }
@@ -2811,37 +2823,37 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
 
   return (
     <div className="signature-backdrop">
-      <div className="signature-modal">
-        <button className="modal-close" onClick={onClose} disabled={submitting}><X size={20} /></button>
+      <div className="signature-modal" role="dialog" aria-modal="true" aria-labelledby="signature-title">
+        <button className="modal-close" aria-label="Fechar assinatura" onClick={onClose} disabled={submitting}><X size={20} /></button>
         <div className="signature-icon"><PenLine size={22} /></div>
-        <span className="eyebrow">ASSINATURA ELETRÔNICA</span><h2>Confirme o aceite.</h2>
+        <h2 id="signature-title">Confirme o aceite.</h2>
         <p className="lead">Confira seus dados e leia o {documentLabel} antes de assinar. O sistema registra a versão do documento e as evidências técnicas do aceite.</p>
         <div className="form-grid two signature-identity-grid">
           <Field label="Nome completo *" value={name} onChange={setName} />
           <Field label="CPF / CNPJ *" value={document} onChange={setDocument} />
-          <div className="field span-2"><label>E-mail do signatário *</label>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nome@email.com" autoComplete="email" />
+          <div className="field span-2"><label htmlFor="signature-email">E-mail do signatário *</label>
+            <input id="signature-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nome@email.com" autoComplete="email" />
             <small>O endereço deve corresponder ao informado no {documentLabel}.</small>
           </div>
         </div>
         {emailVerificationRequired ? (
           <div className="signature-otp">
             <div><strong>Confirmação de e-mail</strong><span>Enviaremos um código único para o endereço cadastrado.</span></div>
-            <button className="btn btn-quiet" type="button" onClick={requestEmailCode} disabled={sendingCode || !email.includes('@')}>
-              {sendingCode ? 'Enviando...' : codeSent ? 'Reenviar código' : 'Enviar código'}
+            <button className="btn btn-quiet" type="button" onClick={requestEmailCode} disabled={sendingCode || submitting || resendSeconds > 0 || !email.includes('@')}>
+              {sendingCode ? 'Enviando...' : resendSeconds > 0 ? 'Reenviar em ' + resendSeconds + 's' : codeSent ? 'Reenviar código' : 'Enviar código'}
             </button>
-            {codeSent && <div className="field"><label>Código recebido *</label>
-              <input inputMode="numeric" maxLength={6} pattern="[0-9]*" value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, ''))} placeholder="6 dígitos" />
-              <small>O código expira após 10 minutos.</small>
-            </div>}
+            <div className="field"><label htmlFor="signature-code">Código recebido *</label>
+              <input id="signature-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/[\s-]/g, ''))} placeholder="6 dígitos" />
+              <small>{codeSent ? 'Código enviado. Confira também a pasta de spam.' : 'Se já recebeu um código, pode digitá-lo aqui.'} Ele vale por 10 minutos.</small>
+            </div>
           </div>
         ) : (
           <div className="signature-identity-note">A confirmação independente de e-mail ainda não está habilitada. Nome, documento e e-mail são declarados pelo signatário, e a assinatura registra evidências técnicas; este fluxo não constitui assinatura qualificada ICP-Brasil.</div>
         )}
         <div className="signature-pad-head"><label>Assinatura *</label><button onClick={clear} disabled={submitting}>Limpar</button></div>
-        <canvas ref={canvasRef} width={800} height={220} className="signature-pad" onPointerDown={start} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onPointerLeave={stop} />
+        <canvas aria-label="Desenhe sua assinatura" ref={canvasRef} width={800} height={220} className="signature-pad" onPointerDown={start} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onPointerLeave={stop} />
         <label className="accept-row"><input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} disabled={submitting} /><span>Confirmo que li integralmente esta versão do {documentLabel}, concordo com seus termos e autorizo o registro das evidências técnicas da assinatura (data e hora do servidor, IP informado pela infraestrutura, navegador, e-mail declarado ou confirmado e hashes de integridade).</span></label>
-        {error && <div className="signature-error">{error}</div>}
+        {error && <div className="signature-error" role="alert">{error}</div>}
         <button className="btn btn-primary full" disabled={!accepted || name.trim().length < 4 || ![11, 14].includes(document.replace(/\D/g, '').length) || !email.includes('@') || (emailVerificationRequired && !/^\d{6}$/.test(emailCode)) || !hasDrawn || submitting} onClick={submit}><ClipboardSignature size={17} /> {submitting ? 'Registrando assinatura...' : 'Assinar e concluir ' + documentLabel}</button>
         <small className="legal-note">Ao concluir, você recebe um código de verificação e o registro técnico da assinatura, incluindo os hashes de integridade do documento e do comprovante.</small>
       </div>
@@ -3174,7 +3186,8 @@ function Field({ label, value, onChange, type = 'text', placeholder = '', prefix
   placeholder?: string
   prefix?: string
 }) {
-  return <div className="field"><label>{label}</label><div className={prefix ? 'input-prefix' : ''}>{prefix && <span>{prefix}</span>}<input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} /></div></div>
+  const id = useId()
+  return <div className="field"><label htmlFor={id}>{label}</label><div className={prefix ? 'input-prefix' : ''}>{prefix && <span>{prefix}</span>}<input id={id} type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} /></div></div>
 }
 
 function EmptyState({ title, subtitle }: { title: string; subtitle: string }) {

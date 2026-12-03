@@ -1,5 +1,5 @@
 import { get } from '@vercel/blob'
-import { canonicalHash, isCode, verifyAudit, maskedEmail } from './_audit.js'
+import { canonicalHash, isCode, verifyAudit, maskedEmail, sha256 } from './_audit.js'
 const read = async (path) => {
   const file = await get(path, { access: 'private', useCache: false })
   if (!file || file.statusCode !== 200) return null
@@ -22,7 +22,12 @@ export default async function handler(req, res) {
       receipt.documentHash === archived.documentHash &&
       receipt.verificationCode === code &&
       verifyAudit(receipt, archived.signature.auditHash, archived.signature.auditSeal)
-    const integrity = Boolean(documentHashOk && auditOk && archived.status === 'signed')
+    const token = archived.token
+    if (!isCode(token) || !pointer.archivePath.includes('/' + sha256(token) + '/'))
+      return res.status(404).json({ error: 'Registro não encontrado.' })
+    const current = await read((archived.document?.kind === 'contract-addendum' ? 'addenda/' : 'contracts/') + token + '.json')
+    const committed = current?.status === 'signed' && current.signature?.auditHash === archived.signature.auditHash
+    const integrity = Boolean(documentHashOk && auditOk && committed && archived.status === 'signed')
     return res.status(200).json({
       found: true, integrity,
       method: 'assinatura eletrônica com trilha de auditoria; não é assinatura qualificada ICP-Brasil',

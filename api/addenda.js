@@ -1,4 +1,5 @@
-import { del, get, head, put } from '@vercel/blob'
+import { readRecord, signingEmailConfigured } from './_signing.js'
+import { del, get, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import { requireAdmin } from './_session.js'
 import { canonicalHash, getTrustedIp, browserInfo, isEmail, isCode, EVIDENCE_VERSION, sha256 } from './_audit.js'
@@ -33,7 +34,7 @@ export default async function handler(req, res) {
       if (!addendum) return res.status(404).json({ error: 'Adendo não encontrado ou link inválido.' })
       return res.status(200).json({
         addendum,
-        emailVerificationRequired: Boolean(process.env.RESEND_API_KEY && process.env.SIGNING_FROM_EMAIL)
+        emailVerificationRequired: signingEmailConfigured()
       })
     }
 
@@ -41,11 +42,11 @@ export default async function handler(req, res) {
       if (!(await requireAdmin(req, res))) return
       const token = String(req.query.token || '')
       if (!isCode(token)) return res.status(400).json({ error: 'Token inválido.' })
-      const addendum = await read(pathFor(token))
+      const stored = await readRecord(pathFor(token))
+      const addendum = stored?.value
       if (!addendum) return res.status(204).end()
       if (addendum.status === 'signed') return res.status(409).json({ error: 'Adendo assinado não pode ser revogado.' })
-      const metadata = await head(pathFor(token))
-      await del(pathFor(token), { ifMatch: metadata.etag })
+      await del(pathFor(token), { ifMatch: stored.etag })
       return res.status(204).end()
     }
 
