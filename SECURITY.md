@@ -11,11 +11,17 @@
 
 ## Código de acesso por e-mail
 
-Configure `ADMIN_EMAIL_SMTP_KEY` como segredo de produção, `ADMIN_EMAIL_SMTP_USER` com o login SMTP do Brevo e `ADMIN_EMAIL_FROM` com o remetente verificado. O envio usa TLS na porta 465. O Brevo aplica regras de IP separadas para SMTP e API. Depois publique novamente e confira `emailLoginConfigured` em `GET /api/session`. Essa configuração é exclusiva do login administrativo. [Envio SMTP no Brevo](https://help.brevo.com/hc/en-us/articles/7924908994450-Send-transactional-emails-using-Brevo-SMTP).
+Configure `ADMIN_EMAIL_SMTP_KEY` como segredo de produção, `ADMIN_EMAIL_SMTP_USER` com o login SMTP do Brevo e `ADMIN_EMAIL_FROM` com o remetente verificado. O envio usa TLS na porta 465. O Brevo aplica regras de IP separadas para SMTP e API. Depois publique novamente e confira `emailLoginConfigured` em `GET /api/session`. O mesmo transporte envia os códigos de assinatura de contratos e adendos. [Envio SMTP no Brevo](https://help.brevo.com/hc/en-us/articles/7924908994450-Send-transactional-emails-using-Brevo-SMTP).
 
 Com o envio configurado, as contas com e-mail cadastrado e sem aplicativo ativo confirmam a senha com um código por e-mail. O código vale por cinco minutos, é de uso único e fica vinculado ao navegador e à conta. Em **Minha conta**, o usuário pode configurar o aplicativo autenticador. A confirmação da configuração troca o método dos próximos logins, revoga as outras sessões e gera os códigos de recuperação.
 
 Contas com aplicativo já ativo continuam usando o aplicativo. Para transferir uma conta existente ao e-mail, confirme o endereço com o responsável e valide o envio antes de remover o fator anterior e revogar suas sessões.
+
+## Confirmação da assinatura
+
+Contratos e adendos exigem código enviado ao e-mail cadastrado, vinculado ao link e ao hash da versão congelada. O código vale por dez minutos, admite cinco tentativas incorretas e pode ser reenviado após um minuto, até cinco envios por janela de quinze minutos. A assinatura fica bloqueada se o transporte ou `SIGNATURE_AUDIT_SECRET` não estiver configurado.
+
+As tentativas de confirmação e a gravação final usam o ETag da mesma leitura para impedir alterações concorrentes. Arquivo de evidências e ponteiro de conferência são gravados antes da confirmação final; a conferência pública também exige que o registro assinado tenha sido efetivado. Repetir a mesma assinatura já concluída devolve o registro existente e restaura seus comprovantes, sem criar outra assinatura.
 
 ## Conteúdo e documentos
 
