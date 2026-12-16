@@ -1,5 +1,5 @@
 import { readRecord, signingEmailConfigured } from './_signing.js'
-import { del, put } from '@vercel/blob'
+import { BlobPreconditionFailedError, del, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import { requireAdmin } from './_session.js'
 import { canonicalHash, signedDocumentPayload, getTrustedIp, browserInfo, isEmail, isCode, EVIDENCE_VERSION } from './_audit.js'
@@ -90,7 +90,7 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'GET, POST, DELETE')
     return res.status(405).json({ error: 'Método não permitido.' })
   } catch (error) {
-    if (error?.name === 'BlobPreconditionFailedError') return res.status(409).json({error:'O contrato foi alterado. Atualize a página.'})
+    if (error instanceof BlobPreconditionFailedError) return res.status(409).json({ error: 'O contrato foi alterado. Atualize a página.' })
     console.error('contracts_api_error', error?.message)
     return res.status(500).json({ error: 'Não foi possível processar o contrato agora.' })
   }
