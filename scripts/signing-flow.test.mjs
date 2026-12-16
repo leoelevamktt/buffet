@@ -81,8 +81,33 @@ test('a revoked contract cannot be recreated by a signature read earlier', async
   assert.equal(response.code, 409)
   assert.equal(records.has(path), false)
 })
+test('contract and addendum revocations use the uncompressed version and preserve concurrent changes', async () => {
+  reset()
+  faults.compressed = true
+  const contractToken = await create()
+  assert.equal((await call('contracts', { method: 'DELETE', admin: true, query: { token: contractToken } })).code, 204)
+  assert.equal((await call('contracts', { query: { token: contractToken } })).code, 404)
+
+  const token = await create()
+  const path = 'addenda/' + token + '.json'
+  seed(path, { status: 'pending' })
+  faults.read = async key => {
+    if (key === path) {
+      faults.read = null
+      seed(path, { status: 'signed' })
+    }
+  }
+  const revoke = () => call('addenda', { method: 'DELETE', admin: true, query: { token } })
+  assert.equal((await revoke()).code, 409)
+  assert.equal(read(path).status, 'signed')
+  assert.equal((await revoke()).code, 409)
+  seed(path, { status: 'pending' })
+  assert.equal((await revoke()).code, 204)
+  assert.equal(records.has(path), false)
+})
 test('addendum emission and signature preserve the signed original', async () => {
   reset()
+  faults.compressed = true
   const token = await create(), code = await requestCode(token)
   assert.equal((await sign(token, code)).code, 200)
   const original = read('contracts/' + token + '.json')

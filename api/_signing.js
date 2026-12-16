@@ -8,9 +8,15 @@ export const codeHash = (token, email, code) => createHmac('sha256', process.env
   .update('otp-v1:' + token + ':' + email + ':' + code).digest('hex')
 
 export async function readRecord(path) {
-  const result = await get(path, { access: 'private', useCache: false })
+  // Compressed responses can carry a weak ETag that Blob rejects for conditional writes.
+  const result = await get(path, { access: 'private', useCache: false, headers: { 'accept-encoding': 'identity' } })
   if (!result || result.statusCode !== 200) return null
-  return { value: JSON.parse(await new Response(result.stream).text()), etag: result.blob.etag }
+  const { etag } = result.blob
+  if (!etag || etag.startsWith('W/')) {
+    await result.stream.cancel()
+    throw new Error('O armazenamento não retornou uma versão válida do documento.')
+  }
+  return { value: JSON.parse(await new Response(result.stream).text()), etag }
 }
 
 export async function emailEvidence(req, token, email, documentHash) {

@@ -1,5 +1,5 @@
 import { readRecord, signingEmailConfigured } from './_signing.js'
-import { del, get, put } from '@vercel/blob'
+import { BlobPreconditionFailedError, del, get, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import { requireAdmin } from './_session.js'
 import { canonicalHash, getTrustedIp, browserInfo, isEmail, isCode, EVIDENCE_VERSION, sha256 } from './_audit.js'
@@ -134,6 +134,7 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'GET, POST, DELETE')
     return res.status(405).json({ error: 'Método não permitido.' })
   } catch (error) {
+    if (error instanceof BlobPreconditionFailedError) return res.status(409).json({ error: 'O adendo foi alterado. Atualize a página.' })
     console.error('addenda_api_error', error?.message)
     return res.status(500).json({ error: 'Não foi possível processar o adendo agora.' })
   }
