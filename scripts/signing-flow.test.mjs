@@ -13,6 +13,25 @@ const requestCode = async token => {
 }
 const sign = (token, emailCode, patch = {}) => call('sign', { method: 'POST', body: { ...signingBody(token), emailCode, ...patch } })
 
+test('contract links require a usable client email and normalize saved contact details', async () => {
+  reset()
+  const body = fixture()
+  for (const email of ['', 'cliente-sem-dominio']) {
+    body.event.clientEmail = email
+    const invalid = await call('contracts', { method: 'POST', admin: true, body })
+    assert.equal(invalid.code, 400)
+    assert.equal(invalid.body.code, 'invalid_client_email')
+    assert.equal(records.size, 0)
+  }
+  body.event.clientEmail = '  Client@Example.Invalid  '
+  const issued = await call('contracts', { method: 'POST', admin: true, body })
+  assert.equal(issued.code, 201)
+  const { contract } = issued.body
+  assert.equal(contract.event.clientEmail, 'client@example.invalid')
+  assert.equal(contract.invitation.destinationEmail, contract.document.event.clientEmail)
+  assert.equal((await sign(contract.token, await requestCode(contract.token))).code, 200)
+})
+
 test('admin emission, client confirmation, signature, proof and safe retry', async () => {
   reset()
   assert.equal((await call('contracts', { method: 'POST', body: fixture() })).code, 401)

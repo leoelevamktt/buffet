@@ -2,7 +2,7 @@ import { readRecord, signingEmailConfigured } from './_signing.js'
 import { BlobPreconditionFailedError, del, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import { requireAdmin } from './_session.js'
-import { canonicalHash, signedDocumentPayload, getTrustedIp, browserInfo, isEmail, isCode, EVIDENCE_VERSION } from './_audit.js'
+import { canonicalHash, signedDocumentPayload, getTrustedIp, browserInfo, isEmail, isCode, normalizeEmail, EVIDENCE_VERSION } from './_audit.js'
 
 const pathnameFor = (token) => 'contracts/' + token + '.json'
 
@@ -45,27 +45,28 @@ export default async function handler(req, res) {
       const body = req.body || {}
       const { event, menu, services, settings, total, contractTemplate } = body
 
-      if (!event?.id || !event?.clientName || !event?.eventDate || !settings?.businessName || !isEmail(event?.clientEmail)) {
+      if (!event?.id || typeof event.clientName !== 'string' || !event.clientName.trim() || !event.eventDate || !settings?.businessName) {
         return res.status(400).json({ error: 'Dados obrigatórios do contrato não foram informados.' })
+      }
+      const clientEmail = normalizeEmail(event.clientEmail)
+      if (!isEmail(clientEmail)) {
+        return res.status(400).json({ code: 'invalid_client_email', error: 'Informe um e-mail válido do cliente no evento. Ele receberá nesse endereço o código para assinar.' })
       }
 
       const token = randomBytes(32).toString('base64url')
       const createdAt = new Date().toISOString()
       const observed = getTrustedIp(req)
-      const document = signedDocumentPayload({ event: { ...event, signature: undefined, contractStatus: 'Enviado' }, menu: menu || null, services: Array.isArray(services) ? services : [], settings, total: Number(total) || 0, contractTemplate: contractTemplate || null })
+      const issuedEvent = { ...event, clientEmail, signature: undefined, contractStatus: 'Enviado' }
+      const document = signedDocumentPayload({ event: issuedEvent, menu: menu || null, services: Array.isArray(services) ? services : [], settings, total: Number(total) || 0, contractTemplate: contractTemplate || null })
       const contract = {
         token,
         version: EVIDENCE_VERSION,
         document,
         documentHash: canonicalHash(document),
-        invitation: { createdAt, originIp: observed.ip, ipSource: observed.source, ...browserInfo(req), destinationEmail: String(event.clientEmail).trim().toLowerCase(), method: 'link compartilhável', deliveryVerified: false },
+        invitation: { createdAt, originIp: observed.ip, ipSource: observed.source, ...browserInfo(req), destinationEmail: clientEmail, method: 'link compartilhável', deliveryVerified: false },
         status: 'pending',
         createdAt,
-        event: {
-          ...event,
-          signature: undefined,
-          contractStatus: 'Enviado'
-        },
+        event: issuedEvent,
         menu: menu || null,
         services: Array.isArray(services) ? services : [],
         settings,
