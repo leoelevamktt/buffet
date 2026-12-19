@@ -583,6 +583,7 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
           settings={settings}
           onClose={() => setActiveContractId(null)}
           onUpdate={(patch) => updateEvent(activeContract.id, patch)}
+          onEditEvent={() => { setActiveContractId(null); openEditEvent(activeContract.id) }}
           onPayments={() => setActivePaymentsId(activeContract.id)}
           notify={notify}
           onArchive={() => void archiveContract(activeContract.id)}
@@ -2277,23 +2278,33 @@ function ContractRichEditor({ template, documentHtml, resetHtml, onClose, onSave
   )
 }
 
-function ContractModal({ event, menus, services, settings, onClose, onUpdate, onPayments, onArchive, onRestore, notify }: {
+function ContractModal({ event, menus, services, settings, onClose, onUpdate, onEditEvent, onPayments, onArchive, onRestore, notify }: {
   event: BuffetEvent
   menus: MenuItem[]
   services: ServiceItem[]
   settings: BusinessSettings
   onClose: () => void
   onUpdate: (patch: Partial<BuffetEvent>) => void
+  onEditEvent: () => void
   onPayments: () => void
   onArchive: () => void
   onRestore: () => void
   notify: (message: string) => void
 }) {
   const [sharing, setSharing] = useState(false)
+  const sharingRef = useRef(false)
+  const linkInput = useRef<HTMLInputElement>(null)
+  const [shareError, setShareError] = useState<{ message: string; editEvent?: boolean } | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [editingContract, setEditingContract] = useState(false)
   const [managingAddenda, setManagingAddenda] = useState(false)
   const [contactPhone, setContactPhone] = useState(event.clientPhone || event.clientPhoneSecondary || '')
+  const signingUrl = event.shareToken && /^[A-Za-z0-9_-]{24,64}$/.test(event.shareToken)
+    ? new URL('/assinar/' + event.shareToken, window.location.origin).href : ''
+  const phone = phoneDigits(contactPhone)
+  const whatsappUrl = signingUrl ? 'https://wa.me/' + (phone && !phone.startsWith('55') ? '55' + phone : phone) +
+    '?text=' + encodeURIComponent('Olá, ' + event.clientName + '! Seu contrato ' + event.contractNumber +
+      ' está disponível para leitura e assinatura eletrônica: ' + signingUrl) : ''
   const menu = menus.find((item) => item.id === event.menuId)
   const selectedServices = eventServices(event, services)
   const baseContractTemplate = getContractTemplate(event.contractTemplateId || menu?.contractTemplateId)
@@ -2396,13 +2407,13 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
   }, [event.shareToken, event.contractStatus])
 
   const createSigningLink = async () => {
+    if (sharingRef.current || signingUrl || event.contractStatus === 'Assinado' || event.contractArchivedAt) return
+    setShareError(null)
     if (event.venueMode === 'offsite' && !event.customContractHtml && !event.customContractFullHtml) {
-      notify('Evento a domicílio: edite as cláusulas que mencionam a sede antes de gerar o link.')
-      return ''
+      setShareError({ message: 'Evento a domicílio. Use “Editar contrato inteiro” para ajustar as cláusulas sobre o local antes de gerar o link.' })
+      return
     }
-    if (event.contractStatus === 'Assinado') return event.shareUrl || ''
-    if (event.shareUrl && event.shareToken) return event.shareUrl
-
+    sharingRef.current = true
     setSharing(true)
     try {
       const response = await fetch('/api/contracts', {
@@ -2410,67 +2421,38 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ event, menu, services: selectedServices, settings, total, contractTemplate })
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Não foi possível criar o link.')
-
-      const patch = {
-        contractStatus: 'Enviado' as const,
-        shareToken: data.token as string,
-        shareUrl: data.url as string,
-        sharedAt: new Date().toISOString()
+      const data = await response.json().catch(() => null)
+      if (!response.ok) {
+        setShareError({ message: data?.error || 'Não foi possível gerar o link agora. Tente novamente.',
+          editEvent: data?.code === 'invalid_client_email' })
+        return
       }
-      onUpdate(patch)
-      notify('Link seguro de assinatura criado.')
-      return data.url as string
-    } catch (error) {
-      notify(error instanceof Error ? error.message : 'Falha ao criar link de assinatura.')
-      return ''
+      if (typeof data?.token !== 'string' || !/^[A-Za-z0-9_-]{24,64}$/.test(data.token)) {
+        setShareError({ message: 'O servidor não confirmou o link do contrato. Tente novamente.' })
+        return
+      }
+      onUpdate({
+        contractStatus: 'Enviado' as const,
+        shareToken: data.token,
+        shareUrl: new URL('/assinar/' + data.token, window.location.origin).href,
+        sharedAt: new Date().toISOString()
+      })
+    } catch {
+      setShareError({ message: 'Não foi possível conectar para gerar o link. Tente novamente.' })
     } finally {
+      sharingRef.current = false
       setSharing(false)
     }
   }
 
   const copySigningLink = async () => {
-    const url = await createSigningLink()
-    if (!url) return
     try {
-      await navigator.clipboard.writeText(url)
+      await navigator.clipboard.writeText(signingUrl)
       notify('Link de assinatura copiado.')
-    } catch { notify('Abra o link de assinatura exibido no contrato para copiá-lo.') }
-  }
-
-  const sendWhatsApp = async () => {
-    const popup = window.open('about:blank', '_blank')
-    const url = await createSigningLink()
-    if (!url) {
-      popup?.close()
-      return
-    }
-    const text = 'Olá, ' + event.clientName + '! Seu contrato ' + event.contractNumber + ' está disponível para leitura e assinatura eletrônica: ' + url
-    const phone = phoneDigits(contactPhone)
-    const target = phone ? 'https://wa.me/' + (phone.startsWith('55') ? phone : '55' + phone) + '?text=' + encodeURIComponent(text) : 'https://wa.me/?text=' + encodeURIComponent(text)
-    if (popup) {
-      popup.opener = null
-      popup.location.replace(target)
-    } else {
-      await navigator.clipboard.writeText(text)
-      notify('Mensagem copiada. O navegador bloqueou a nova aba.')
-    }
-  }
-
-  const openSigning = async () => {
-    const popup = window.open('about:blank', '_blank')
-    const url = await createSigningLink()
-    if (!url) {
-      popup?.close()
-      return
-    }
-    if (popup) {
-      popup.opener = null
-      popup.location.replace(url)
-    } else {
-      await navigator.clipboard.writeText(url)
-      notify('Link copiado. O navegador bloqueou a nova aba.')
+    } catch {
+      linkInput.current?.focus()
+      linkInput.current?.select()
+      notify('Copie o endereço no campo Link do contrato.')
     }
   }
 
@@ -2495,10 +2477,14 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
                 {event.contractStatus === 'Assinado' ? 'Arquivar contrato' : 'Excluir contrato'}</button>}
             <button className="btn btn-quiet" onClick={onPayments}><CircleDollarSign size={17} /> Recebimentos / Recibos</button>
             <button className="btn btn-quiet" onClick={() => window.print()}><Printer size={17} /> Imprimir / PDF</button>
-            {event.shareUrl && <button className="btn btn-quiet" onClick={copySigningLink}><FileText size={17} /> Copiar link</button>}
-            <button className="btn btn-quiet" onClick={sendWhatsApp} disabled={sharing || event.contractStatus === 'Assinado' || Boolean(event.contractArchivedAt)}><Send size={17} /> {sharing ? 'Gerando...' : 'WhatsApp'}</button>
+            {whatsappUrl && event.contractStatus !== 'Assinado' && !event.contractArchivedAt && (
+              <a className="btn btn-quiet" href={whatsappUrl} target="_blank" rel="noreferrer"><Send size={17} /> WhatsApp</a>
+            )}
             {event.shareToken && event.contractStatus !== 'Assinado' && <button className="btn btn-quiet" onClick={() => syncRemote(false)} disabled={syncing}><CheckCircle2 size={17} /> {syncing ? 'Verificando...' : 'Verificar'}</button>}
-            <button className="btn btn-primary" onClick={openSigning} disabled={sharing || event.contractStatus === 'Assinado' || Boolean(event.contractArchivedAt)}><PenLine size={17} /> {event.contractStatus === 'Assinado' ? 'Assinado' : event.shareUrl ? 'Abrir assinatura' : 'Gerar link'}</button>
+            {signingUrl && !event.contractArchivedAt
+              ? <a className="btn btn-primary" href={signingUrl} target="_blank" rel="noreferrer"><PenLine size={17} /> {event.contractStatus === 'Assinado' ? 'Abrir contrato assinado' : 'Abrir assinatura'}</a>
+              : event.contractStatus !== 'Assinado' && !event.contractArchivedAt &&
+                <button className="btn btn-primary" onClick={() => void createSigningLink()} disabled={sharing}><PenLine size={17} /> {sharing ? 'Gerando...' : 'Gerar link'}</button>}
           </div>
         </div>
         <div className="contract-model-bar no-print">
@@ -2512,10 +2498,14 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
           <div className="signed-preserved-banner no-print"><ShieldCheck size={17}/><div><strong>Visualizando a versão assinada</strong>
             <span>O evento teve alterações operacionais depois da assinatura. Este documento continua exibindo o snapshot congelado no momento da assinatura.</span></div></div>
         )}
-        {event.shareUrl && event.contractStatus !== 'Assinado' && (
-          <div className="share-banner no-print">
-            <div><CheckCircle2 size={17} /><span><strong>Contrato disponível para assinatura</strong><small>Envie o link ao cliente. O painel verifica automaticamente quando ele assinar.</small><a href={event.shareUrl} target="_blank" rel="noreferrer">Abrir link de assinatura</a></span></div>
-            <button onClick={copySigningLink}>Copiar link</button>
+        {shareError && <div className="contract-link-error no-print" role="alert">
+          <span>{shareError.message}</span>
+          {shareError.editEvent && <button className="btn btn-quiet" onClick={onEditEvent}>Editar dados do evento</button>}
+        </div>}
+        {signingUrl && (
+          <div className="contract-link-panel no-print">
+            <label>Link do contrato<input ref={linkInput} value={signingUrl} readOnly onFocus={(e) => e.currentTarget.select()} /></label>
+            <button className="btn btn-quiet" onClick={copySigningLink}>Copiar link</button>
           </div>
         )}
         <ContractDocument event={printEvent} menu={printMenu} services={printServices} settings={printSettings} total={printTotal} templateOverride={printTemplate} />
