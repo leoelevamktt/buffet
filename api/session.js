@@ -23,7 +23,7 @@ export default async function handler(req,res) {
     if (req.method==='GET') {
       const user=await getSession(req)
       const pending = user ? null : await pendingMfa(req)
-      return res.status(200).json({authenticated:Boolean(user),user,mfaStage:pending?.stage || null,emailLoginConfigured:emailLoginConfigured(),dataProtectionConfigured:workspaceKeyConfigured(),dataProtectionFingerprint:workspaceKeyFingerprint()})
+      return res.status(200).json({authenticated:Boolean(user),user,mfaStage:pending?.mfaStage || null,emailChallenge:pending?.emailChallenge,emailLoginConfigured:emailLoginConfigured(),dataProtectionConfigured:workspaceKeyConfigured(),dataProtectionFingerprint:workspaceKeyFingerprint()})
     }
     if (req.method==='DELETE') {
       const user=await getSession(req)
@@ -67,7 +67,7 @@ export default async function handler(req,res) {
     }
     if (!stage) return res.status(401).json({error:anonymousMessage})
     await securityEvent(sql,req,'login_password_verified',user.id)
-    return res.status(200).json({authenticated:false,mfaStage:stage})
+    return res.status(200).json({authenticated:false,...stage})
   } catch(error) {
     console.error('session_error',error.message)
     return res.status(500).json({error:'Falha temporária de autenticação.'})

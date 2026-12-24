@@ -1651,3 +1651,20 @@ td strong{font-size:11px}
 .receipt-sheet.receipt-export-layout .receipt-declaration{margin:15px 0!important}
 .receipt-sheet.receipt-export-layout .receipt-signature{margin:29px auto 24px!important}
 .receipt-sheet.receipt-export-layout .receipt-footer{flex-direction:row!important;font-size:9px!important}
+
+.workspace-access-card:has(.access-mail) .workspace-access-logo{height:82px;margin-bottom:0}
+.access-mail{text-align:center;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.access-mail p{margin:4px 0}
+.access-reference{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#eef3ed;border:1px solid #cfdbcf;padding:12px;margin:14px 0;text-align:left}
+.access-reference strong{font-size:20px;letter-spacing:.12em}
+.access-mail [role=status]{color:#276041;font-weight:600}
+.workspace-access-form #mfa-code[inputmode=numeric]{font-size:22px;letter-spacing:.16em;text-align:center;font-variant-numeric:tabular-nums}
+.workspace-access-form .access-clock{font-variant-numeric:tabular-nums;font-size:13px;color:#425344}
+.workspace-access-form .access-back{border:0;text-decoration:underline;min-height:40px}
+.workspace-access-form button[hidden]{display:none}
+.workspace-access-form .btn-quiet:disabled{opacity:1;color:#5a655e;background:#f4f6f3;border-color:#dfe4de}
+.workspace-access-form .workspace-access-error{font-size:13px!important;line-height:1.45}
+@media(max-width:540px){.workspace-access-card:has(.access-mail){padding-block:18px;gap:6px}.workspace-access-form{gap:10px;margin:5px 0}}
+
+.contract-link-panel>span{font-size:14px;line-height:1.5;flex-basis:100%}
+.contract-link-note{color:#294733;font-weight:600}

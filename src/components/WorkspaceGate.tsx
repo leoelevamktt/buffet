@@ -4,12 +4,13 @@ import { ArrowRight, Cloud, Database, Eye, EyeOff, Lock, ShieldCheck } from 'luc
 import { brandMark } from '../brand'
 import { browserSnapshot, initialWorkspace, normalizeWorkspace, type WorkspaceData } from '../workspace'
 import type { AccountUser } from '../auth'
-import { MfaAccess } from './MfaAccess'
+import { MfaAccess, type EmailChallenge } from './MfaAccess'
 
 type Props = { children: (data: WorkspaceData, revision: number, user: AccountUser, logout: () => void) => ReactNode }
 type Loaded = { data: WorkspaceData; revision: number }
 export function WorkspaceGate({ children }: Props) {
   const [phase, setPhase] = useState<'loading' | 'login' | 'mfa' | 'bootstrap' | 'ready' | 'failed'>('loading')
+  const [emailChallenge, setEmailChallenge] = useState<EmailChallenge>()
   const [mfaStage, setMfaStage] = useState('')
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [username, setUsername] = useState('')
@@ -23,11 +24,11 @@ export function WorkspaceGate({ children }: Props) {
 
   const load = async () => {
     const status = await fetch('/api/session', { cache: 'no-store' })
-    if (!status.ok) throw new Error('Autenticação do servidor indisponível. Verifique as configurações do painel.')
+    if (!status.ok) throw new Error('O serviço de acesso está demorando para responder. Tente novamente em instantes.')
     const session = await status.json()
     if (!session.authenticated || !session.user) {
       setUser(null)
-      if (session.mfaStage) { setMfaStage(session.mfaStage); setPhase('mfa') }
+      if (session.mfaStage) { setEmailChallenge(session.emailChallenge); setMfaStage(session.mfaStage); setPhase('mfa') }
       else setPhase('login')
       return
     }
@@ -35,7 +36,7 @@ export function WorkspaceGate({ children }: Props) {
     const result = await fetch('/api/workspace', { cache: 'no-store' })
     if (result.status === 401) { setPhase('login'); return }
     const body = await result.json()
-    if (!result.ok) throw new Error(body.error || 'Não foi possível consultar o Neon.')
+    if (!result.ok) throw new Error(body.error || 'Não foi possível carregar seus dados. Tente novamente.')
     if (!body.initialized) { setPhase('bootstrap'); return }
     const normalized = normalizeWorkspace(body.data)
     let revision = body.revision
@@ -68,9 +69,10 @@ export function WorkspaceGate({ children }: Props) {
       const body = await result.json()
       if (!result.ok) throw new Error(body.error || 'Falha no acesso.')
       setVisible(false)
+      setEmailChallenge(body.emailChallenge)
       setMfaStage(body.mfaStage)
       setPhase('mfa')
-    } catch (err) { setError(err instanceof Error ? err.message : 'Falha ao entrar.') }
+    } catch (err) { setError(err instanceof TypeError || err instanceof SyntaxError ? 'Não conseguimos confirmar o acesso. Verifique sua conexão e tente de novo.' : err instanceof Error ? err.message : 'Falha ao entrar.') }
     finally { setWorking(false) }
   }
   const bootstrap = async (importLegacy: boolean) => {
@@ -118,7 +120,7 @@ export function WorkspaceGate({ children }: Props) {
             </button>
           </form>
         </>}
-        {phase === 'mfa' && <MfaAccess initialStage={mfaStage}
+        {phase === 'mfa' && <MfaAccess initialStage={mfaStage} initialEmail={emailChallenge}
           onComplete={()=>{setPhase('loading');void load().catch(e=>{setError(e.message);setPhase('failed')})}}
           onRestart={(message)=>{setError(message);setPhase('login')}} onCancel={logout}/>}
         {phase === 'bootstrap' && <>
@@ -137,7 +139,7 @@ export function WorkspaceGate({ children }: Props) {
           </button>
           <p className="workspace-import-warning">A importação é feita apenas após sua escolha e não apaga os dados locais.</p>
         </>}
-        {phase === 'failed' && <><h1>Conexão indisponível</h1><p>O painel não foi liberado para evitar gravar dados fora do banco.</p>
+        {phase === 'failed' && <><h1>Conexão indisponível</h1><p>Confira sua conexão e tente abrir o painel novamente.</p>
           <button className="btn btn-quiet" onClick={()=>{setPhase('loading');setError('');void load().catch((e)=>{setError(e.message);setPhase('failed')})}}>Tentar novamente</button></>}
         {working && phase === 'bootstrap' && <p className="workspace-activity">Salvando os dados no Neon...</p>}
         {error && <p className="workspace-access-error" role="alert">{error}</p>}

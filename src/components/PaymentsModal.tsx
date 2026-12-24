@@ -75,6 +75,10 @@ export function PaymentsModal({ event, total, onClose, onSave, receipts, onIssue
         {event.contractStatus === 'Assinado' && <p className="finance-notice">
           Novos recebimentos serão registrados no extrato administrativo, sem modificar o contrato já assinado.
         </p>}
+        {event.contractStatus !== 'Assinado' && event.shareToken && <p className="finance-notice">
+          O link do contrato continuará válido. Ao salvar, o cliente poderá ver os pagamentos e o novo saldo no mesmo endereço.
+        </p>}
+        {event.quoteToken && event.contractStatus !== 'Assinado' && <p className="finance-notice">Se mudar os pagamentos, gere um novo link para o orçamento.</p>}
         {payments.some((payment) => payment.id.startsWith('legacy-') && !payment.date) && (
           <p className="finance-notice">Existe um sinal antigo sem data informada. Você pode registrar novos pagamentos e atualizar essa data quando a confirmar.</p>
         )}

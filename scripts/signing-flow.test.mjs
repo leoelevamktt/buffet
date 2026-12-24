@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { call, fixture, signingBody, records, read, reset, seed, faults, messages } from './_signing-test-harness.mjs'
+import { call, fixture, signingBody, records, read, reset, seed, faults, messages, workspace } from './_signing-test-harness.mjs'
 const create = async () => {
   const result = await call('contracts', { method: 'POST', admin: true, body: fixture() })
   assert.equal(result.code, 201)
@@ -79,7 +79,9 @@ test('email failures are retryable and rapid resend is throttled', async () => {
   assert.equal((await call('otp', { method: 'POST', body: { token } })).code, 500)
   faults.mail = false
   await requestCode(token)
-  assert.equal((await call('otp', { method: 'POST', body: { token } })).code, 429)
+  const rapid = await call('otp', { method:'POST', body:{token} })
+  assert.equal(rapid.code,429)
+  assert.ok(rapid.body.retryAfter > 0 && rapid.body.retryAfter <= 60)
 })
 test('storage failure leaves pending signature retryable', async () => {
   reset()
@@ -239,4 +241,59 @@ test('a concurrent correct guess must claim its challenge before signing', async
   }
   assert.equal((await sign(token, code)).code, 409)
   assert.equal(read('contracts/' + token + '.json').status, 'pending')
+})
+
+test('a pending link follows committed payments and edits, requiring a fresh review before signing', async () => {
+  reset()
+  const token = await create()
+  const page = () => call('contracts', {query:{token}})
+  const first = (await page()).body.contract
+  const previous = await requestCode(token)
+  const live = {...first.event,shareToken:token,sharedRevision:'rev1',
+    receivedPayments:[{id:'p1',date:'2026-12-24',amount:325,method:'PIX',notes:'internal-only'}]}
+  workspace.events.push(live)
+  const revised = (await page()).body.contract
+  assert.equal(revised.event.receivedPayments?.[0]?.amount,325)
+  assert.deepEqual(revised.event,revised.document.event)
+  assert.ok(!JSON.stringify(revised).includes('internal-only'))
+  assert.notEqual(first.documentHash,revised.documentHash)
+  assert.equal((await sign(token,previous)).code,409)
+  assert.equal((await sign(token,previous,{documentHash:first.documentHash})).code,409)
+  const otp = documentHash => call('otp',{method:'POST',body:{token,documentHash}})
+  assert.equal((await otp(first.documentHash)).code,409)
+  assert.equal(messages.length,1)
+  assert.equal((await sign(token,previous,{documentHash:revised.documentHash})).code,400)
+  live.sharedRevision='rev2'
+  live.customContractFullHtml='<p>Texto atualizado do contrato</p>'
+  const last=(await page()).body.contract
+  assert.equal(last.event.customContractFullHtml,live.customContractFullHtml)
+  assert.notEqual(last.documentHash,revised.documentHash)
+  const otpKey='sign-otp/'+token+'.json'
+  seed(otpKey,{...read(otpKey),sentAt:new Date(Date.now()-61000).toISOString()})
+  assert.equal((await otp(last.documentHash)).code,200)
+  const code=messages.at(-1).text.match(/\b[0-9]{6}\b/)[0]
+  assert.equal((await sign(token,code,{documentHash:revised.documentHash})).code,409)
+  const result=await sign(token,code,{documentHash:last.documentHash})
+  assert.equal(result.code,200)
+  live.receivedPayments[0].amount=515
+  live.sharedRevision='rev3'
+  const frozen=(await page()).body.contract
+  assert.equal(frozen.document.event.receivedPayments[0].amount,325)
+  assert.equal(frozen.signature.documentHash,last.documentHash)
+  assert.equal((await call('verify',{query:{code:frozen.signature.verificationCode}})).body.integrity,true)
+})
+test('a contract link never picks up data from a different event or recipient', async () => {
+  reset()
+  const token=await create()
+  const page=()=>call('contracts',{query:{token}})
+  const original=(await page()).body.contract
+  const live={...original.event,shareToken:'wrong',sharedRevision:'rev1',receivedPayments:[{amount:99}]}
+  workspace.events.push(live)
+  assert.deepEqual((await page()).body.contract,original)
+  live.shareToken=token
+  live.clientEmail='other@example.invalid'
+  assert.equal((await page()).code,409)
+  live.clientEmail=original.event.clientEmail
+  live.id='other'
+  assert.equal((await page()).code,409)
 })

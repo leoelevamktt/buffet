@@ -1,6 +1,8 @@
 import { get, put } from '@vercel/blob'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
-import { sha256, EVIDENCE_VERSION } from './_audit.js'
+import { database } from './_db.js'
+import { decryptWorkspace } from './_workspace-crypto.js'
+import { canonicalHash, normalizeEmail, sha256, EVIDENCE_VERSION } from './_audit.js'
 import { emailLoginConfigured } from './_login-email.js'
 
 export const signingEmailConfigured = () => emailLoginConfigured() && Boolean(process.env.SIGNATURE_AUDIT_SECRET?.length >= 32)
@@ -54,3 +56,35 @@ export async function saveSignedEvidence(record) {
     archivePath, receiptHash: record.signature.auditHash
   }), options)
 }
+
+// The invitation stays immutable. Only explicitly published changes for that
+// recipient are read from the committed workspace. Never hydrate a signed record.
+export async function currentContract(record, lockedClient) {
+  if (record?.status !== 'pending' || !record.document) return record
+  if (canonicalHash(record.document) !== record.documentHash) return null
+  const sql = lockedClient || database()
+  const result = await sql.query("SELECT data FROM buffet_workspace WHERE id='main'" + (lockedClient ? ' FOR SHARE' : ''))
+  if (!result.rows[0]) return record
+  const live = decryptWorkspace(result.rows[0].data).events.find(event => event.shareToken === record.token)
+  if (!live?.sharedRevision) return record
+  const invited = record.document.event
+  const digits = value => String(value || '').replace(/[^0-9]/g, '')
+  if (live.id !== invited.id || live.contractArchivedAt || normalizeEmail(live.clientEmail) !== normalizeEmail(invited.clientEmail) ||
+      digits(live.clientDocument) !== digits(invited.clientDocument)) return null
+  const event = { ...invited }
+  if (Array.isArray(live.receivedPayments)) {
+    event.receivedPayments = live.receivedPayments.map(({ id, date, amount, method, reference }) =>
+      ({ id, date, amount, method, ...(reference ? { reference } : {}) }))
+  }
+  if (live.customContractFullHtml) {
+    event.customContractFullHtml = live.customContractFullHtml
+    event.customContractUpdatedAt = live.customContractUpdatedAt
+  }
+  const document = { ...record.document, event, sharedRevision: live.sharedRevision }
+  return { ...record, event, document, documentHash: canonicalHash(document), updatedAt: live.sharedRevision }
+}
+
+export function needsReview(record, hash) {
+  return !record || (Boolean(record.document?.sharedRevision || hash) && hash !== record.documentHash)
+}
+export const reviewMessage = 'O buffet atualizou o contrato. Abra a versão atual, confira as mudanças e peça outro código para assinar.'

@@ -243,6 +243,7 @@ export interface BuffetEvent {
   shareToken?: string
   shareUrl?: string
   sharedAt?: string
+  sharedRevision?: string
   quoteToken?: string
   quoteUrl?: string
   quoteSharedAt?: string

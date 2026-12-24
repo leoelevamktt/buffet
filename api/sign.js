@@ -1,11 +1,12 @@
-import { put } from '@vercel/blob'
+import { database } from './_db.js'
+import { BlobPreconditionFailedError, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import {
   sha256, canonicalHash, auditSeal, signedDocumentPayload,
   isCode, isEmail, normalizeEmail, getTrustedIp, browserInfo,
   EVIDENCE_VERSION, TERMS_VERSION, VERIFICATION_POLICY
 } from './_audit.js'
-import { readRecord, emailEvidence, saveSignedEvidence } from './_signing.js'
+import { currentContract, needsReview, reviewMessage, readRecord, emailEvidence, saveSignedEvidence } from './_signing.js'
 
 const contractPath = (token) => 'contracts/' + token + '.json'
 const respondError = (res, status, error) => res.status(status).json({ error })
@@ -15,6 +16,7 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'POST')
     return respondError(res, 405, 'Método não permitido.')
   }
+  let client
   try {
     const body = req.body || {}
     const token = String(body.token || '')
@@ -32,7 +34,7 @@ export default async function handler(req, res) {
     if (imageBytes.length < 60 || imageBytes.length > 500_000 || imageBytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
       return respondError(res, 400, 'Envie uma assinatura PNG válida.')
     const stored = await readRecord(contractPath(token))
-    const contract = stored?.value
+    let contract = stored?.value
     if (!contract) return respondError(res, 404, 'Contrato não encontrado ou link inválido.')
     if (contract.status !== 'pending' || contract.signature) {
       const previous = contract.signature
@@ -50,6 +52,15 @@ export default async function handler(req, res) {
     const invitedDocument = String(contract.document?.event?.clientDocument || contract.event?.clientDocument || '').replace(/[^0-9]/g, '')
     if ([11, 14].includes(invitedDocument.length) && signerDocument !== invitedDocument)
       return respondError(res, 400, 'O CPF/CNPJ não corresponde ao cadastro do contrato.')
+    // Lock the workspace version through the conditional Blob write. A payment
+    // committed before this point must be reviewed. Later ones stay in the ledger.
+    if (contract.document) {
+      client = await database().connect()
+      await client.query('BEGIN')
+      contract = await currentContract(contract,client)
+      if (needsReview(contract,body.documentHash))
+        return res.status(409).json({code:'review_required',error:reviewMessage})
+    }
     const original = contract.document || signedDocumentPayload(contract)
     const documentHash = canonicalHash(original)
     if (contract.documentHash && contract.documentHash !== documentHash)
@@ -89,7 +100,7 @@ export default async function handler(req, res) {
     }
     const updated = {
       ...contract, version: EVIDENCE_VERSION, document: original,
-      documentHash, documentOrigin: contract.document ? 'congelado-no-convite' : 'legado-congelado-na-assinatura',
+      documentHash, documentOrigin: original.sharedRevision ? 'revisado-antes-da-assinatura' : contract.document ? 'congelado-no-convite' : 'legado-congelado-na-assinatura',
       status: 'signed', signedAt, signature,
       event: { ...original.event, contractStatus: 'Assinado', status: 'Confirmado', signature }
     }
@@ -100,9 +111,13 @@ export default async function handler(req, res) {
     })
     return res.status(200).json({ contract: updated })
   } catch (error) {
-    if (String(error?.message || '').toLowerCase().includes('precondition'))
+    if (error instanceof BlobPreconditionFailedError || String(error?.message || '').toLowerCase().includes('precondition'))
       return respondError(res, 409, 'Assinatura simultânea ou contrato alterado. Recarregue a página.')
     console.error('sign_api_error', error?.message)
     return respondError(res, 500, 'Não foi possível registrar a assinatura agora.')
+  } finally {
+    if (client) {
+      try { await client.query('ROLLBACK') } finally { client.release() }
+    }
   }
 }
