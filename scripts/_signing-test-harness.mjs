@@ -3,6 +3,13 @@ import { randomBytes } from 'node:crypto'
 import nodemailer from 'nodemailer'
 
 export const records = new Map()
+export const workspace = {events:[],menus:[],services:[],settings:{},clients:[],receipts:[]}
+const connection = {
+  async query(sql) { return { rows: sql.includes('buffet_workspace') ? [{data:workspace}] : [] } },
+  async connect(){return connection},
+  release(){}
+}
+mock.module('../api/_db.js', { namedExports: { database: () => connection } })
 export const messages = []
 export const faults = { write: null, read: null, mail: false, compressed: false }
 let version = 0
@@ -76,4 +83,4 @@ export const fixture = () => ({
 })
 export const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5WQAAAAASUVORK5CYII='
 export const signingBody = token => ({ token, signerName: 'Cliente de Teste', signerDocument: '12345678901', signerEmail: 'client@example.invalid', accepted: true, dataUrl: png })
-export function reset() { records.clear(); messages.length = 0; faults.write = null; faults.read = null; faults.mail = false; faults.compressed = false }
+export function reset() { workspace.events=[]; records.clear(); messages.length = 0; faults.write = null; faults.read = null; faults.mail = false; faults.compressed = false }

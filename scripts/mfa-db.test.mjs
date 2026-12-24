@@ -193,7 +193,40 @@ test('MFA protects administrative data without a shared password in an isolated 
       assert.equal((await call(workspace,'GET',{},mailChallenge)).code,401)
       assert.deepEqual(messages[0].from,{name:'Buffet Akela',address:'acesso@example.invalid'})
       assert.deepEqual(messages[0].to,[{address:mailAddress}])
-      const mailCode=messages[0].text.match(/\b[0-9]{6}\b/)[0]
+      const info=emailLogin.body.emailChallenge
+      assert.equal(info.destination,'sa***@example.invalid')
+      assert.match(info.reference,/^[A-Z]{4}$/)
+      assert.ok(messages[0].subject.includes(info.reference))
+      assert.ok(messages[0].text.includes(info.reference))
+      assert.ok(info.secondsLeft>0 && info.secondsLeft<=300)
+      assert.equal((await call(session,'GET',{},mailChallenge)).body.emailChallenge.reference,info.reference)
+      const resend=()=>call(mfa,'POST',{action:'resend_email'},mailChallenge)
+      assert.equal((await resend()).code,429)
+      assert.equal(messages.length,1)
+      const advance=()=>pool.query("UPDATE buffet_mfa_challenges SET expires_at=now()+interval '3 minutes' WHERE user_id=$1 AND expires_at>now()",[mailUser])
+      await advance()
+      providerRejects=true
+      assert.equal((await resend()).code,503)
+      providerRejects=false
+      assert.equal((await call(session,'GET',{},mailChallenge)).body.emailChallenge.reference,info.reference)
+      const retries=await Promise.all([resend(),resend()])
+      assert.deepEqual(retries.map(r=>r.code).sort(),[200,429])
+      const newInfo=retries.find(r=>r.code===200).body.emailChallenge
+      assert.notEqual(newInfo.reference,info.reference)
+      assert.equal(messages.length,3)
+      assert.ok(messages.at(-1).subject.includes(newInfo.reference))
+      const oldCode=messages[0].text.match(/\b[0-9]{6}\b/)[0]
+      const mailCode=messages.at(-1).text.match(/\b[0-9]{6}\b/)[0]
+      assert.notEqual(mailCode,oldCode)
+      assert.equal((await call(mfa,'POST',{action:'verify_email',code:oldCode},mailChallenge)).code,401)
+      await advance()
+      const attempts=async()=>(await pool.query('SELECT attempts FROM buffet_mfa_challenges WHERE user_id=$1 AND expires_at>now()',[mailUser])).rows[0].attempts
+      assert.equal(await attempts(),1)
+      assert.equal((await call(mfa,'POST',{action:'resend_email'},'')).code,401)
+      assert.equal((await call(mfa,'POST',{action:'verify_email',reference:info.reference,code:mailCode},mailChallenge)).code,409)
+      assert.equal(await attempts(),1)
+      assert.equal((await call(mfa,'POST',{action:'resend_email',reference:info.reference},mailChallenge)).code,409)
+      assert.equal(messages.length,3)
       assert.ok(!JSON.stringify(emailLogin.body).includes(mailCode))
       assert.ok(!JSON.stringify((await pool.query('SELECT * FROM buffet_mfa_challenges WHERE user_id=$1',[mailUser])).rows).includes(mailCode))
       assert.equal((await call(mfa,'POST',{action:'verify_email',code:mailCode==='000000'?'999999':'000000'},mailChallenge)).code,401)
@@ -214,7 +247,7 @@ test('MFA protects administrative data without a shared password in an isolated 
       assert.equal((await call(workspace,'GET',{},mailSession)).code,401)
       const afterEnrollment=await call(session,'POST',{username:mailAddress,password})
       assert.equal(afterEnrollment.body.mfaStage,'verify')
-      assert.equal(messages.length,1)
+      assert.equal(messages.length,3)
       assert.equal((await call(mfa,'POST',{action:'verify_email',code:mailCode},cookie(afterEnrollment,'__Host-akela_preauth'))).code,400)
     } finally {
       nodemailer.createTransport=nativeTransport
