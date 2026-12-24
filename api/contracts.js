@@ -1,4 +1,4 @@
-import { readRecord, signingEmailConfigured } from './_signing.js'
+import { currentContract, readRecord, signingEmailConfigured } from './_signing.js'
 import { BlobPreconditionFailedError, del, put } from '@vercel/blob'
 import { randomBytes } from 'node:crypto'
 import { requireAdmin } from './_session.js'
@@ -25,7 +25,11 @@ export default async function handler(req, res) {
       const contract = await readContract(token)
       if (!contract) return res.status(404).json({ error: 'Contrato não encontrado ou link inválido.' })
 
-      return res.status(200).json({ contract, emailVerificationRequired: signingEmailConfigured() })
+      if (req.query.statusOnly === '1' && contract.status === 'pending')
+        return res.status(200).json({contract:{status:'pending'}})
+      const current = await currentContract(contract)
+      if (!current) return res.status(409).json({error:'Esta versão não está disponível. Peça o link atualizado ao buffet.'})
+      return res.status(200).json({ contract: current, emailVerificationRequired: signingEmailConfigured() })
     }
 
     if (req.method === 'DELETE') {

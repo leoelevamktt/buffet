@@ -2,7 +2,7 @@ import { put, del } from '@vercel/blob'
 import { randomInt, createHmac } from 'node:crypto'
 import { isCode, isEmail, normalizeEmail, canonicalHash, signedDocumentPayload } from './_audit.js'
 import { sendEmail } from './_login-email.js'
-import { readRecord, codeHash, signingEmailConfigured } from './_signing.js'
+import { currentContract, needsReview, reviewMessage, readRecord, codeHash, signingEmailConfigured } from './_signing.js'
 
 const pathFor = (token) => 'sign-otp/' + token + '.json'
 const contractPath = (token) => 'contracts/' + token + '.json'
@@ -18,7 +18,10 @@ export default async function handler(req, res) {
   const token = String(req.body?.token || '')
   if (!isCode(token)) return res.status(400).json({ error: 'Link inválido.' })
   try {
-    const contract = await read(contractPath(token))
+    const invitation = await read(contractPath(token))
+    const contract = await currentContract(invitation)
+    if (invitation?.status === 'pending' && needsReview(contract,req.body.documentHash))
+      return res.status(409).json({code:'review_required',error:reviewMessage})
     const addendum = contract ? null : await read(addendumPath(token))
     const record = contract || addendum
     if (!record || record.status !== 'pending') return res.status(409).json({ error: 'Este documento não está disponível para assinatura.' })
@@ -30,8 +33,11 @@ export default async function handler(req, res) {
     const previous = previousRecord?.value
     const now = Date.now()
     if (tooMany(previous)) return res.status(429).json({ error: 'Limite de envio atingido. Aguarde 15 minutos para tentar novamente.' })
-    if (previous && now - new Date(previous.sentAt).getTime() < 60_000)
-      return res.status(429).json({ error: 'Aguarde um minuto para solicitar outro código.' })
+    const retryAfter = previous ? Math.ceil((Date.parse(previous.sentAt) + 60_000 - now) / 1000) : 0
+    if (retryAfter > 0) {
+      res.setHeader('Retry-After',String(retryAfter))
+      return res.status(429).json({ retryAfter, error: 'Aguarde o fim da contagem para pedir outro código.' })
+    }
     const recentWindow = previous && now - Date.parse(previous.windowStartedAt || previous.sentAt) < 15 * 60_000
     const code = String(randomInt(100000, 1000000))
     const challenge = {

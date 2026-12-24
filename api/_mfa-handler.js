@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { database } from './_db.js'
 import { requireAdmin, safeOrigin, sessionConfigured, sessionTokenHash, createSession, setSessionCookie } from './_session.js'
-import { challengeHash, clearChallengeCookie, newChallengeToken, setChallengeCookie } from './_mfa.js'
+import { challengeToken, challengeHash, clearChallengeCookie, newChallengeToken, setChallengeCookie } from './_mfa.js'
 import { mfaConfigured, passwordProof, invitationHash, newSecret, encryptSecret, decryptSecret, totpCounter, enrollmentDisplay, newRecoveryCodes, recoveryHash } from './_mfa-crypto.js'
 import { passwordVerify } from './_password.js'
-import { verifyEmailCode } from './_login-email.js'
+import { verifyEmailCode, newEmailCode, emailCodeHash, emailChallengeInfo, sendLoginCode, emailLoginConfigured } from './_login-email.js'
 import { reserveAttempt, securityEvent } from './_security.js'
 
 const failure = 'Código inválido, expirado ou já utilizado.'
@@ -148,6 +148,49 @@ export default async function handler(req,res) {
       }
       const display=challenge.stage==='setup' ? await enrollmentDisplay(user.username,decryptSecret(user.id,challenge.pending_secret)) : {}
       await client.query('COMMIT');return res.status(200).json({stage:challenge.stage,username:user.username,...display})
+    }
+    if (['resend_email','verify_email'].includes(action) && challenge.stage==='email' && req.body.reference &&
+        req.body.reference!==emailChallengeInfo(user.email,challenge).reference) {
+      await client.query('ROLLBACK')
+      return res.status(409).json({error:'Outro código foi solicitado neste navegador. Use o e-mail com a referência atual.',emailChallenge:emailChallengeInfo(user.email,challenge)})
+    }
+    if (action==='resend_email' && challenge.stage==='email') {
+      const current=emailChallengeInfo(user.email,challenge)
+      if (current.resendIn>0) {
+        await client.query('ROLLBACK')
+        res.setHeader('Retry-After',String(current.resendIn))
+        return res.status(429).json({error:'Aguarde a contagem para pedir outro código.',emailChallenge:current})
+      }
+      // Keep the password proof bounded even if a browser repeatedly resends.
+      if (!current.resendWindow || !emailLoginConfigured()) {
+        await client.query('ROLLBACK')
+        return res.status(401).json({...restartLogin,error:'Entre com sua senha para pedir outro código.'})
+      }
+      if (await reserveAttempt(client,'resend:'+user.id,4)) {
+        await securityEvent(client,req,'login_throttled',user.id,{scope:'resend'})
+        await client.query('COMMIT')
+        res.setHeader('Retry-After','900')
+        return res.status(429).json({error:'Limite de reenvios atingido. Use o último código ou tente novamente em 15 minutos.'})
+      }
+      let code, next
+      do {
+        code=newEmailCode()
+        next={...challenge,email_code_hash:emailCodeHash(tokenHash,user.email,code)}
+      } while (next.email_code_hash===challenge.email_code_hash || emailChallengeInfo(user.email,next).reference===current.reference)
+      // The row is locked. Replace the code only after SMTP accepts it, without resetting failed attempts.
+      try { await sendLoginCode(user.email,code,emailChallengeInfo(user.email,next).reference) }
+      catch {
+        await securityEvent(client,req,'login_email_delivery_failed',user.id)
+        await client.query('COMMIT')
+        return res.status(503).json({error:'O reenvio falhou. O código anterior continua válido até o fim da contagem.'})
+      }
+      const changed=await client.query(`UPDATE buffet_mfa_challenges SET email_code_hash=$2,expires_at=clock_timestamp()+interval '5 minutes'
+        WHERE token_hash=$1 RETURNING expires_at`,[tokenHash,next.email_code_hash])
+      next.expires_at=changed.rows[0].expires_at
+      await securityEvent(client,req,'login_email_resent',user.id)
+      await client.query('COMMIT')
+      setChallengeCookie(res,challengeToken(req))
+      return res.status(200).json({emailChallenge:emailChallengeInfo(user.email,next)})
     }
     if (await reserveAttempt(client,'mfa:'+user.id,8)) {
       await securityEvent(client,req,'mfa_throttled',user.id);await client.query('COMMIT')
