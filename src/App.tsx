@@ -57,6 +57,7 @@ interface RemoteContract {
   status: 'pending' | 'signed'
   createdAt: string
   signedAt?: string
+  updatedAt?: string
   event: BuffetEvent
   menu: MenuItem | null
   services: ServiceItem[]
@@ -148,6 +149,7 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
   const [editingReceiptId, setEditingReceiptId] = useState<string | null>(null)
   const [receipts, setReceipts] = useState<PaymentReceipt[]>(initialWorkspace.receipts)
   const [toast, setToast] = useState('')
+  const toastTimer = useRef<number>()
 
   const activeContract = events.find((item) => item.id === activeContractId)
   const activeQuote = events.find((item) => item.id === activeQuoteId)
@@ -218,7 +220,7 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
 
       const results = await Promise.all(pending.map(async (item) => {
         try {
-          const response = await fetch('/api/contracts?token=' + encodeURIComponent(item.shareToken!), { cache: 'no-store' })
+          const response = await fetch('/api/contracts?statusOnly=1&token=' + encodeURIComponent(item.shareToken!), { cache: 'no-store' })
           if (!response.ok) return null
           const data = await response.json()
           return data.contract?.status === 'signed' ? { id: item.id, shareToken: item.shareToken, signature: data.contract.signature, signedEventSnapshot: data.contract.event, signedTotal: data.contract.total, signedServices: data.contract.services, signedMenu: data.contract.menu, signedSettings: data.contract.settings, signedContractTemplate: data.contract.contractTemplate } : null
@@ -243,7 +245,8 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
 
   const notify = (message: string) => {
     setToast(message)
-    window.setTimeout(() => setToast(''), 2600)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 5000)
   }
 
   const createEvent = (event: BuffetEvent) => {
@@ -283,6 +286,8 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
   const saveEditedEvent = async (event: BuffetEvent) => {
     const previous = events.find((item) => item.id === event.id)
     if (!previous) return
+    if (previous.shareToken && previous.contractStatus !== 'Assinado' &&
+        !window.confirm('Salvar os dados do evento desativa o link enviado. Você poderá gerar outro em seguida. Para registrar apenas um pagamento, cancele e use Recebimentos. Deseja continuar?')) return
     try { await revokeSharedSnapshots(previous) }
     catch (error) {
       notify(error instanceof Error ? error.message : 'Não foi possível editar este documento.')
@@ -332,7 +337,8 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
     }
     setEvents((current) => current.map((item) => item.id === event.id ? updated : item))
     setEditingEventId(null)
-    notify('Evento atualizado. Links antigos foram invalidados para preservar a versão correta.')
+    if (previous.shareToken && !previous.contractArchivedAt) setActiveContractId(event.id)
+    notify(previous.shareToken ? 'Evento atualizado. Confira os dados e gere um novo link.' : 'Evento atualizado.')
   }
 
   const issueReceipt = (eventId: string, paymentId: string, description: string) => {
@@ -369,7 +375,9 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
       if (!sourceEvent || !originalPayment || !receiptMatchesPayment(receipt, originalPayment))
         throw new Error('Pagamento vinculado não encontrado ou divergente. Corrija apenas os dados descritivos ou revise o lançamento financeiro.')
       setEvents((items) => items.map((item) => item.id !== receipt.eventId ? item : ({
-        ...item, receivedPayments: (item.receivedPayments || []).map((entry) =>
+        ...item,
+        sharedRevision: item.shareToken && item.contractStatus !== 'Assinado' ? new Date().toISOString() : item.sharedRevision,
+        receivedPayments: (item.receivedPayments || []).map((entry) =>
           entry.id === receipt.paymentId ? { ...entry, ...changes.payment } : entry)
       })))
     }
@@ -448,28 +456,26 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
     if (payments.some((item) => (!item.date && !item.id.startsWith('legacy-')) || !Number.isFinite(item.amount) || item.amount <= 0)) {
       throw new Error('Informe data e valor positivo em todos os recebimentos.')
     }
-    if (current.contractStatus !== 'Assinado') {
-      const tokens: { route: string; token: string }[] = []
-      if (current.shareToken) tokens.push({ route: 'contracts', token: current.shareToken })
-      if (current.quoteToken) tokens.push({ route: 'quotes', token: current.quoteToken })
-      for (const item of tokens) {
-        const response = await fetch('/api/' + item.route + '?token=' + encodeURIComponent(item.token), { method: 'DELETE' })
-        if (![204, 404].includes(response.status)) {
-          throw new Error('Não foi possível revogar um link anterior. O lançamento não foi salvo; tente novamente.')
-        }
-      }
+    if (JSON.stringify(payments) === JSON.stringify(initialReceivedPayments(current))) {
+      setActivePaymentsId(null)
+      return
     }
+    if (current.contractStatus !== 'Assinado' && current.quoteToken) {
+      const response = await fetch('/api/quotes?token=' + encodeURIComponent(current.quoteToken), { method: 'DELETE' })
+      if (![204, 404].includes(response.status)) throw new Error('Não foi possível atualizar o orçamento. Tente salvar novamente.')
+    }
+    const revision = new Date().toISOString()
     setEvents((items) => items.map((item) => item.id !== id ? item : ({
       ...item, receivedPayments: payments,
       ...(item.contractStatus === 'Assinado' ? {} : {
-        shareToken: undefined, shareUrl: undefined, sharedAt: undefined,
-        quoteToken: undefined, quoteUrl: undefined, quoteSharedAt: undefined,
-        contractStatus: 'Rascunho' as const
+        sharedRevision: item.shareToken ? revision : undefined,
+        quoteToken: undefined, quoteUrl: undefined, quoteSharedAt: undefined
       })
     })))
     notify(current.contractStatus === 'Assinado'
-      ? 'Recebimento salvo no extrato. O contrato assinado permanece inalterado.'
-      : 'Recebimentos salvos. Gere novos links para contrato e orçamento.')
+      ? 'Atualizando o extrato. O contrato assinado permanece igual.'
+      : current.shareToken ? 'Atualizando os pagamentos no mesmo link. Não precisa reenviar.'
+      : 'Atualizando os pagamentos. Para enviar o contrato, abra Contrato e toque em Gerar link.')
     setActivePaymentsId(null)
   }
 
@@ -494,9 +500,9 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
     <div className="app-shell">
       <Sidebar section={section} onNavigate={setSection} onNewEvent={() => setWizardOpen(true)} settings={settings} currentUser={currentUser} />
       <main className="main">
-        <Topbar section={section} currentUser={currentUser} onNavigate={setSection} onNewEvent={() => setWizardOpen(true)} onLogout={() => { if (syncState !== 'saved') { notify('Aguarde a sincronização com o Neon antes de sair.'); return }; onLogout() }} syncState={syncState} />
+        <Topbar section={section} currentUser={currentUser} onNavigate={setSection} onNewEvent={() => setWizardOpen(true)} onLogout={() => { if (syncState !== 'saved') { notify('Aguarde o fim do salvamento antes de sair.'); return }; onLogout() }} syncState={syncState} />
         {syncState === 'error' || syncState === 'conflict' ? <div className="workspace-sync-error" role="alert">
-          <CloudOff size={18}/><div><strong>{syncState === 'conflict' ? 'Conflito entre dispositivos' : 'Os dados ainda não foram salvos no Neon'}</strong>
+          <CloudOff size={18}/><div><strong>{syncState === 'conflict' ? 'Conflito entre dispositivos' : 'As alterações ainda não foram salvas'}</strong>
             <span>{syncMessage} Exporte o backup antes de recarregar, para não perder as alterações desta aba.</span></div>
           <button className="btn btn-quiet" onClick={() => downloadWorkspace(latestRef.current)}>Exportar backup</button>
           {syncState === 'error' ? <button className="btn btn-primary" onClick={() => void persistWorkspace()}><RefreshCw size={15}/> Tentar salvar</button>
@@ -576,7 +582,7 @@ function AdminApp({ initialWorkspace, initialRevision, currentUser, onLogout }: 
           onPreviewReceipt={setActiveReceiptId} />
       )}
       {activeContract && (
-        <ContractModal
+        <ContractModal syncState={syncState} key={activeContract.id}
           event={activeContract}
           menus={menus}
           services={services}
@@ -667,7 +673,7 @@ function Topbar({ section, onNewEvent, onLogout, onNavigate, currentUser, syncSt
         <div className="global-search"><Search size={17} /><input placeholder="Buscar evento, cliente..." /></div>
         <span className={'workspace-sync-chip ' + (syncState === 'saved' ? 'ok' : syncState === 'error' || syncState === 'conflict' ? 'bad' : 'busy')}>
           {syncState === 'error' || syncState === 'conflict' ? <CloudOff size={14}/> : <Cloud size={14}/>}
-          <span>{syncState === 'saved' ? 'Neon sincronizado' : syncState === 'saving' ? 'Salvando...' : syncState === 'pending' ? 'Aguardando...' : 'Não sincronizado'}</span>
+          <span>{syncState === 'saved' ? 'Alterações salvas' : syncState === 'saving' ? 'Salvando...' : syncState === 'pending' ? 'Aguardando...' : 'Não sincronizado'}</span>
         </span>
         <button className="btn btn-primary desktop-only" onClick={onNewEvent}><Plus size={17} /> Novo evento</button>
         {currentUser.role === 'admin' && <button className="workspace-user-control" title="Gerenciar usuários" onClick={() => onNavigate('users')}><Users size={17}/><span>Usuários</span></button>}
@@ -2278,7 +2284,7 @@ function ContractRichEditor({ template, documentHtml, resetHtml, onClose, onSave
   )
 }
 
-function ContractModal({ event, menus, services, settings, onClose, onUpdate, onEditEvent, onPayments, onArchive, onRestore, notify }: {
+function ContractModal({ syncState, event, menus, services, settings, onClose, onUpdate, onEditEvent, onPayments, onArchive, onRestore, notify }: {
   event: BuffetEvent
   menus: MenuItem[]
   services: ServiceItem[]
@@ -2287,6 +2293,7 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
   onUpdate: (patch: Partial<BuffetEvent>) => void
   onEditEvent: () => void
   onPayments: () => void
+  syncState: 'saved' | 'pending' | 'saving' | 'error' | 'conflict'
   onArchive: () => void
   onRestore: () => void
   notify: (message: string) => void
@@ -2299,7 +2306,9 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
   const [editingContract, setEditingContract] = useState(false)
   const [managingAddenda, setManagingAddenda] = useState(false)
   const [contactPhone, setContactPhone] = useState(event.clientPhone || event.clientPhoneSecondary || '')
-  const signingUrl = event.shareToken && /^[A-Za-z0-9_-]{24,64}$/.test(event.shareToken)
+  const [missingToken,setMissingToken] = useState('')
+  const missing = !!event.shareToken && event.shareToken === missingToken
+  const signingUrl = !missing && event.shareToken && /^[A-Za-z0-9_-]{24,64}$/.test(event.shareToken)
     ? new URL('/assinar/' + event.shareToken, window.location.origin).href : ''
   const phone = phoneDigits(contactPhone)
   const whatsappUrl = signingUrl ? 'https://wa.me/' + (phone && !phone.startsWith('55') ? '55' + phone : phone) +
@@ -2324,9 +2333,9 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
   const printTemplate = event.contractStatus === 'Assinado' ? (event.signedContractTemplate || contractTemplate) : contractTemplate
   const printSettings = event.contractStatus === 'Assinado' ? (event.signedSettings || settings) : settings
 
-  const revokeGeneratedLinks = async () => {
+  const revokeGeneratedLinks = async (keepContract = false) => {
     const requests: Promise<Response>[] = []
-    if (event.shareToken && event.contractStatus !== 'Assinado') requests.push(fetch('/api/contracts?token=' + encodeURIComponent(event.shareToken), { method: 'DELETE' }))
+    if (!keepContract && event.shareToken && event.contractStatus !== 'Assinado') requests.push(fetch('/api/contracts?token=' + encodeURIComponent(event.shareToken), { method: 'DELETE' }))
     if (event.quoteToken) requests.push(fetch('/api/quotes?token=' + encodeURIComponent(event.quoteToken), { method: 'DELETE' }))
     if (requests.length) {
       const results = await Promise.all(requests)
@@ -2337,6 +2346,7 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
 
   const changeContractTemplate = async (templateId: string) => {
     if (event.contractStatus === 'Assinado') return
+    if (signingUrl && !window.confirm('Trocar o modelo desativa o link anterior. Depois de conferir o novo modelo, gere outro link e envie ao cliente. Continuar?')) return
     try { await revokeGeneratedLinks() }
     catch (error) {
       notify(error instanceof Error ? error.message : 'Não foi possível trocar o modelo.')
@@ -2360,31 +2370,34 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
 
   const saveCustomContract = async (html: string) => {
     if (event.contractStatus === 'Assinado') return
-    try { await revokeGeneratedLinks() }
-    catch (error) {
-      notify(error instanceof Error ? error.message : 'Não foi possível salvar o contrato.')
-      throw error
+    if (signingUrl && !window.confirm('Ao salvar, o cliente verá as alterações no mesmo link e precisará revisar o contrato antes de assinar. Publicar as mudanças?')) return
+    if (signingUrl) {
+      const response = await fetch('/api/contracts?statusOnly=1&token=' + encodeURIComponent(event.shareToken!), { cache:'no-store' })
+      if (!response.ok || (await response.json()).contract?.status !== 'pending')
+        throw new Error('O contrato mudou. Feche o editor e use Verificar antes de editar novamente.')
     }
+    await revokeGeneratedLinks(true)
+    const now = new Date().toISOString()
     onUpdate({
       customContractFullHtml: html,
-      customContractUpdatedAt: new Date().toISOString(),
-      contractStatus: 'Rascunho',
-      shareToken: undefined,
-      shareUrl: undefined,
-      sharedAt: undefined,
-      quoteToken: undefined,
-      quoteUrl: undefined,
-      quoteSharedAt: undefined
+      customContractUpdatedAt: now,
+      sharedRevision: signingUrl ? now : undefined,
+      quoteToken: undefined, quoteUrl: undefined, quoteSharedAt: undefined
     })
     setEditingContract(false)
-    notify('Contrato personalizado salvo. Gere um novo link quando estiver pronto.')
+    notify(signingUrl ? 'Atualizando o contrato no mesmo link.' : 'Após conferir o contrato, toque em Gerar link.')
   }
 
   const syncRemote = async (silent = false) => {
     if (!event.shareToken) return
     if (!silent) setSyncing(true)
     try {
-      const response = await fetch('/api/contracts?token=' + encodeURIComponent(event.shareToken), { cache: 'no-store' })
+      const response = await fetch('/api/contracts?statusOnly=1&token=' + encodeURIComponent(event.shareToken), { cache: 'no-store' })
+      if (response.status === 404) {
+        setMissingToken(event.shareToken)
+        return
+      }
+      if (response.ok) setMissingToken('')
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Não foi possível consultar a assinatura.')
       const remote = data.contract
@@ -2435,7 +2448,7 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
         contractStatus: 'Enviado' as const,
         shareToken: data.token,
         shareUrl: new URL('/assinar/' + data.token, window.location.origin).href,
-        sharedAt: new Date().toISOString()
+        sharedRevision: undefined, sharedAt: new Date().toISOString()
       })
     } catch {
       setShareError({ message: 'Não foi possível conectar para gerar o link. Tente novamente.' })
@@ -2484,7 +2497,7 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
             {signingUrl && !event.contractArchivedAt
               ? <a className="btn btn-primary" href={signingUrl} target="_blank" rel="noreferrer"><PenLine size={17} /> {event.contractStatus === 'Assinado' ? 'Abrir contrato assinado' : 'Abrir assinatura'}</a>
               : event.contractStatus !== 'Assinado' && !event.contractArchivedAt &&
-                <button className="btn btn-primary" onClick={() => void createSigningLink()} disabled={sharing}><PenLine size={17} /> {sharing ? 'Gerando...' : 'Gerar link'}</button>}
+                <button className="btn btn-primary" onClick={() => void createSigningLink()} disabled={sharing}><PenLine size={17} /> {sharing ? 'Gerando...' : missing ? 'Gerar novo link' : 'Gerar link'}</button>}
           </div>
         </div>
         <div className="contract-model-bar no-print">
@@ -2498,12 +2511,22 @@ function ContractModal({ event, menus, services, settings, onClose, onUpdate, on
           <div className="signed-preserved-banner no-print"><ShieldCheck size={17}/><div><strong>Visualizando a versão assinada</strong>
             <span>O evento teve alterações operacionais depois da assinatura. Este documento continua exibindo o snapshot congelado no momento da assinatura.</span></div></div>
         )}
+        {event.contractStatus !== 'Assinado' && !event.contractArchivedAt && !signingUrl && <div className="contract-link-panel no-print" role="status">
+          <span>{missing ? 'O link anterior não está mais disponível. Gere um novo link e envie ao cliente.' :
+            'Este contrato está em rascunho. Confira os dados e toque em Gerar link para enviar ao cliente.'}</span>
+        </div>}
         {shareError && <div className="contract-link-error no-print" role="alert">
           <span>{shareError.message}</span>
           {shareError.editEvent && <button className="btn btn-quiet" onClick={onEditEvent}>Editar dados do evento</button>}
         </div>}
         {signingUrl && (
           <div className="contract-link-panel no-print">
+            {event.contractStatus !== 'Assinado' && <span role="status" className="contract-link-note">
+              {syncState === 'error' || syncState === 'conflict' ? 'A atualização não foi confirmada. Volte ao painel para concluir o salvamento antes de enviar.' :
+                syncState !== 'saved' ? 'Salvando o contrato…' : event.sharedRevision ?
+                'Contrato atualizado no mesmo link. Quem já abriu deve atualizar a página e revisar a nova versão.' :
+                'Link pronto para enviar. Recebimentos e edições do texto serão atualizados neste endereço.'}
+            </span>}
             <label>Link do contrato<input ref={linkInput} value={signingUrl} readOnly onFocus={(e) => e.currentTarget.select()} /></label>
             <button className="btn btn-quiet" onClick={copySigningLink}>Copiar link</button>
           </div>
@@ -2707,27 +2730,38 @@ function ContractDocument({ event, menu, services, settings, total, templateOver
   )
 }
 
-function SignatureModal({ event, onClose, onSign, token, emailVerificationRequired, documentLabel = 'contrato' }: {
+function SignatureModal({ event, onClose, onSign, token, documentHash, onReview, emailVerificationRequired, documentLabel = 'contrato' }: {
   event: BuffetEvent
   onClose: () => void
   onSign: (signature: NonNullable<BuffetEvent['signature']>) => Promise<void> | void
   token: string
   emailVerificationRequired: boolean
   documentLabel?: 'contrato' | 'adendo'
+  documentHash?: string
+  onReview?: () => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [name, setName] = useState(event.clientName || '')
   const [document, setDocument] = useState(event.clientDocument || '')
   const [email, setEmail] = useState(event.clientEmail || '')
   const [emailCode, setEmailCode] = useState('')
+  const [reviewRequired, setReviewRequired] = useState(false)
   const [sendingCode, setSendingCode] = useState(false)
   const [codeSent, setCodeSent] = useState(false)
   const [resendSeconds, setResendSeconds] = useState(0)
+  const [resendAt, setResendAt] = useState(0)
   useEffect(() => {
-    if (resendSeconds <= 0) return
-    const timer = window.setTimeout(() => setResendSeconds(value => Math.max(0, value - 1)), 1000)
-    return () => window.clearTimeout(timer)
-  }, [resendSeconds])
+    if (!resendAt) return
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000))
+      setResendSeconds(remaining)
+      if (!remaining) setResendAt(0)
+    }
+    tick()
+    const timer = window.setInterval(tick,1000)
+    window.document.addEventListener('visibilitychange',tick)
+    return () => { window.clearInterval(timer); window.document.removeEventListener('visibilitychange',tick) }
+  }, [resendAt])
   const [accepted, setAccepted] = useState(false)
   const [hasDrawn, setHasDrawn] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -2772,12 +2806,15 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
         throw new Error('Informe o mesmo e-mail que consta no ' + documentLabel + '.')
       const response = await fetch('/api/otp', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token })
+        body: JSON.stringify({ token, documentHash })
       })
       const result = await response.json()
+      if (result.code === 'review_required') setReviewRequired(true)
+      if (response.status === 429 && result.retryAfter > 0) setResendAt(Date.now() + result.retryAfter * 1000)
       if (!response.ok) throw new Error(result.error || 'Falha ao enviar o código.')
+      setEmailCode('')
       setCodeSent(true)
-      setResendSeconds(60)
+      setResendAt(Date.now() + 60_000)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao enviar o código.')
     } finally { setSendingCode(false) }
@@ -2805,11 +2842,20 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
         accepted: true
       })
     } catch (err) {
+      if (err instanceof Error && err.name === 'review_required') setReviewRequired(true)
       setError(err instanceof Error ? err.message : 'Não foi possível concluir a assinatura.')
     } finally {
       setSubmitting(false)
     }
   }
+
+  if (reviewRequired && onReview) return <div className="signature-backdrop">
+    <div className="signature-modal" role="alertdialog" aria-label="Contrato atualizado">
+      <h2>O contrato mudou</h2>
+      <p className="lead">O buffet salvou uma nova versão. Confira as mudanças e peça um novo código antes de assinar.</p>
+      <button className="btn btn-primary full" onClick={onReview}>Ver contrato atualizado</button>
+    </div>
+  </div>
 
   return (
     <div className="signature-backdrop">
@@ -2834,7 +2880,7 @@ function SignatureModal({ event, onClose, onSign, token, emailVerificationRequir
             </button>
             <div className="field"><label htmlFor="signature-code">Código recebido *</label>
               <input id="signature-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/[\s-]/g, ''))} placeholder="6 dígitos" />
-              <small>{codeSent ? 'Código enviado. Confira também a pasta de spam.' : 'Se já recebeu um código, pode digitá-lo aqui.'} Ele vale por 10 minutos.</small>
+              <small>{codeSent ? 'Código enviado. Use o e-mail mais recente de confirmação da assinatura e confira o spam.' : 'Se já recebeu um código, pode digitá-lo aqui.'} Ele vale por 10 minutos.</small>
             </div>
           </div>
         ) : (
@@ -2864,11 +2910,12 @@ function PublicSigningPage({ token }: { token: string }) {
     try {
       const response = await fetch('/api/contracts?token=' + encodeURIComponent(token), { cache: 'no-store' })
       const data = await response.json()
+      if (response.status === 404 || response.status === 400) throw new Error('Confira se o endereço está completo. Se o buffet alterou os dados do evento, peça o novo link de assinatura.')
       if (!response.ok) throw new Error(data.error || 'Contrato não encontrado.')
       setContract(data.contract)
       setEmailVerificationRequired(Boolean(data.emailVerificationRequired))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível carregar o contrato.')
+      setError(err instanceof TypeError || err instanceof SyntaxError ? 'Verifique sua conexão e toque em Tentar novamente.' : err instanceof Error ? err.message : 'Não foi possível carregar o contrato.')
     } finally {
       setLoading(false)
     }
@@ -2884,6 +2931,7 @@ function PublicSigningPage({ token }: { token: string }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         token,
+        documentHash: contract?.documentHash,
         signerName: signature.signerName,
         signerDocument: signature.signerDocument,
         signerEmail: signature.signerEmail,
@@ -2894,6 +2942,7 @@ function PublicSigningPage({ token }: { token: string }) {
       })
     })
     const data = await response.json()
+    if (data.code === 'review_required') throw Object.assign(new Error(data.error),{name:data.code})
     if (!response.ok) throw new Error(data.error || 'Não foi possível registrar a assinatura.')
     setContract(data.contract)
     setSigning(false)
@@ -2941,7 +2990,7 @@ function PublicSigningPage({ token }: { token: string }) {
         </div>
       ) : (
         <div className="signing-intro no-print">
-          <div><span className="eyebrow">ASSINATURA ELETRÔNICA</span><strong>Olá, {contract.event.clientName}.</strong><p>Leia o contrato completo. Quando estiver de acordo, use o botão abaixo para assinar eletronicamente.</p></div>
+          <div><span className="eyebrow">{contract.updatedAt ? 'CONTRATO ATUALIZADO' : 'ASSINATURA ELETRÔNICA'}</span><strong>Olá, {contract.event.clientName}.</strong><p>{contract.updatedAt ? 'O buffet atualizou este contrato. Confira os pagamentos, o saldo e as demais condições antes de assinar.' : 'Leia o contrato completo. Quando estiver de acordo, toque em Revisar e assinar.'}</p></div>
           <button className="btn btn-primary" onClick={() => setSigning(true)}><PenLine size={17} /> Revisar e assinar</button>
         </div>
       )}
@@ -2955,7 +3004,8 @@ function PublicSigningPage({ token }: { token: string }) {
         </div>
       )}
 
-      {signing && <SignatureModal event={contract.document?.event || contract.event} token={token} emailVerificationRequired={emailVerificationRequired} onClose={() => setSigning(false)} onSign={signContract} />}
+      {signing && <SignatureModal event={contract.document?.event || contract.event} token={token}
+        documentHash={contract.documentHash} onReview={() => { setSigning(false); window.scrollTo(0,0); void loadContract() }} emailVerificationRequired={emailVerificationRequired} onClose={() => setSigning(false)} onSign={signContract} />}
     </div>
   )
 }
